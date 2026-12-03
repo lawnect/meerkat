@@ -153,7 +153,9 @@ const sortedCategories = (): ConnectorCategory[] => [...state.categories].sort((
 // 서버의 categoryKey를 흉내 냅니다: 전각·반각은 보통 폭으로, 대소문자 접기, 그리지 않는 문자 제거(빈칸으로 보이는 한글 채움 문자와
 // 빈 점자는 공백), 이모지 사이 ZWJ와 국기 태그는 유지, 연속 공백 하나로.
 const isTag = (c: number): boolean => c >= 0xe0020 && c <= 0xe007f;
-const isEmoji = (c: number): boolean => /\p{Extended_Pictographic}|\p{Emoji_Modifier}/u.test(String.fromCodePoint(c));
+// 서버의 emoji()와 같게: 0x2000 위 기타 기호(점자 제외), 화살표, 피부색.
+const isEmoji = (c: number): boolean =>
+  (c > 0x2000 && /\p{So}/u.test(String.fromCodePoint(c)) && (c < 0x2800 || c > 0x28ff)) || (c >= 0x2190 && c <= 0x21ff) || (c >= 0x1f3fb && c <= 0x1f3ff);
 function keepVisible(name: string): string {
   const points = [...name].map((c) => c.codePointAt(0) ?? 0);
   let out = '';
@@ -161,7 +163,7 @@ function keepVisible(name: string): string {
   for (let i = 0; i < points.length; i++) {
     const c = points[i];
     const ch = String.fromCodePoint(c);
-    if (/\s/u.test(ch) || c === 0x3164 || c === 0xffa0 || c === 0x2800) {
+    if ((c !== 0xfeff && /\s/u.test(ch)) || c === 0x3164 || c === 0xffa0 || c === 0x2800) {
       out += ' ';
       last = 0x20;
       continue;
@@ -177,7 +179,9 @@ function keepVisible(name: string): string {
       }
     }
     const joiner = c === 0x200d && isEmoji(last) && i + 1 < points.length && isEmoji(points[i + 1]);
-    if (!joiner && (c === 0x115f || c === 0x1160 || isTag(c) || /[\p{Default_Ignorable_Code_Point}\p{Cf}]/u.test(ch))) continue;
+    // 아랍 숫자 기호 같은 앞에 붙는 표시(Prepended_Concatenation_Mark)는 서버처럼 남깁니다.
+    const prepended = /[\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2\u{110BD}\u{110CD}]/u.test(ch);
+    if (!joiner && !prepended && (c === 0x115f || c === 0x1160 || isTag(c) || /[\p{Default_Ignorable_Code_Point}\p{Cf}]/u.test(ch))) continue;
     out += ch;
     last = c;
   }

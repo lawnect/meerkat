@@ -138,17 +138,21 @@ func invisible(r rune) bool {
 		(unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r))
 }
 
-// emoji reports a pictograph or skin tone a joiner can join.
+// emoji reports a pictograph, arrow or skin tone a joiner can join. Braille
+// patterns are symbols too, but nothing joins them.
 func emoji(r rune) bool {
-	return r > 0x2000 && unicode.Is(unicode.So, r) || r >= 0x1F3FB && r <= 0x1F3FF
+	return r > 0x2000 && unicode.Is(unicode.So, r) && (r < 0x2800 || r > 0x28FF) ||
+		r >= 0x2190 && r <= 0x21FF || r >= 0x1F3FB && r <= 0x1F3FF
 }
 
 // numberedName is name with " (n)" after it, cut to fit the length limit
-// without splitting what is drawn as one, in place of a number it had.
-func numberedName(name string, n int) string {
+// without splitting what is drawn as one. A number the name already has is
+// replaced when taken reports its name without it in use, so it was most
+// likely an earlier numbering; "Floor (12)" alone keeps its own.
+func numberedName(name string, n int, taken func(key string) bool) string {
 	suffix := fmt.Sprintf(" (%d)", n)
 	base := norm.NFC.String(name)
-	if m := numberSuffix.FindStringSubmatch(base); m != nil {
+	if m := numberSuffix.FindStringSubmatch(base); m != nil && taken(categoryKey(m[1])) {
 		base = m[1]
 	}
 	runes := []rune(base)
@@ -170,7 +174,7 @@ func numberedName(name string, n int) string {
 	return strings.TrimSpace(suffix)
 }
 
-var numberSuffix = regexp.MustCompile(`^(.*\S)\s+\(\d+\)$`)
+var numberSuffix = regexp.MustCompile(`^(.*\S)[\s\p{Zs}]+\(\d+\)$`)
 
 // graphemeCut keeps at most n runes without splitting what is drawn as one:
 // marks, joiners, variation selectors, skin tones and tag characters stay
@@ -271,7 +275,7 @@ func (d *Database) NormalizeCategoryNames(ctx context.Context, now time.Time) ([
 	}
 	for _, c := range losers {
 		for n := 2; ; n++ {
-			name := numberedName(c.next, n)
+			name := numberedName(c.next, n, func(key string) bool { return taken[key] })
 			if key := categoryKey(name); !taken[key] {
 				taken[key] = true
 				c.next, c.nextKey = name, key

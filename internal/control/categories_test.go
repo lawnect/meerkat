@@ -245,12 +245,16 @@ func TestNormalizeCategoryNames(t *testing.T) {
 		{"x", nukta, "2026-12-01T00:00:08Z"},
 		{"y", strings.Repeat("Ｚ", MaxCategoryNameLength), "2026-12-01T00:00:09Z"},
 		{"z", strings.Repeat("Z", MaxCategoryNameLength), "2026-12-01T00:00:10Z"},
+		{"m", "Team", "2026-12-01T00:00:10.5Z"},
 		{"k", "Team (2)", "2026-12-01T00:00:11Z"},
 		{"l", "ＴＥＡＭ (2)", "2026-12-01T00:00:12Z"},
 		{"q1", korea, "2026-12-01T00:00:13Z"},
 		{"q2", strings.Repeat("ａ", 27) + "\U0001F1F0\U0001F1F7", "2026-12-01T00:00:14Z"},
 		{"u1", strings.Repeat("\u0958", MaxCategoryNameLength-1) + "a", "2026-12-01T00:00:15Z"},
 		{"u2", strings.Repeat("\u0958", MaxCategoryNameLength-1) + "ａ", "2026-12-01T00:00:16Z"},
+		// No "Floor" is stored, so (12) is the name's own number.
+		{"fl1", "Floor (12)", "2026-12-01T00:00:17Z"},
+		{"fl2", "ＦＬＯＯＲ (12)", "2026-12-01T00:00:18Z"},
 	}
 	for _, row := range saved {
 		_, err := db.db.ExecContext(ctx, "INSERT INTO connector_categories(id, name, name_key, created_at) VALUES (?, ?, ?, ?)", row.id, row.name, strings.ToLower(row.name), row.created)
@@ -311,25 +315,28 @@ func TestNormalizeCategoryNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"a":  "한글 (2)", // f was stored right
-		"b":  "Dev",
-		"c":  "Ｄｅｖ (2)",
-		"d":  "Straße",
-		"e":  "Plain",
-		"f":  "한글",
-		"g":  "Ｉ", // h gave its key up in the same run
-		"h":  "İ",
-		"x":  nukta, // too long once composed
-		"y":  strings.Repeat("Ｚ", MaxCategoryNameLength-4) + " (2)",
-		"z":  strings.Repeat("Z", MaxCategoryNameLength),
-		"k":  "Team (2)",
-		"l":  "ＴＥＡＭ (3)",
-		"q1": korea,
-		"q2": strings.Repeat("ａ", 27) + " (2)", // not half a flag
-		"u1": strings.Repeat("\u0958", MaxCategoryNameLength-1) + "a",
-		"u2": strings.Repeat("\u0915\u093c", 14) + " (2)", // composed, then cut
-		"t0": "Ｑ",
-		"t1": "Ｑ\u200b (2)",
+		"a":   "한글 (2)", // f was stored right
+		"b":   "Dev",
+		"c":   "Ｄｅｖ (2)",
+		"d":   "Straße",
+		"e":   "Plain",
+		"f":   "한글",
+		"g":   "Ｉ", // h gave its key up in the same run
+		"h":   "İ",
+		"x":   nukta, // too long once composed
+		"y":   strings.Repeat("Ｚ", MaxCategoryNameLength-4) + " (2)",
+		"z":   strings.Repeat("Z", MaxCategoryNameLength),
+		"m":   "Team",
+		"k":   "Team (2)",
+		"l":   "ＴＥＡＭ (3)",
+		"q1":  korea,
+		"q2":  strings.Repeat("ａ", 27) + " (2)", // not half a flag
+		"u1":  strings.Repeat("\u0958", MaxCategoryNameLength-1) + "a",
+		"u2":  strings.Repeat("\u0915\u093c", 14) + " (2)", // composed, then cut
+		"t0":  "Ｑ",
+		"t1":  "Ｑ\u200b (2)",
+		"fl1": "Floor (12)",
+		"fl2": "ＦＬＯＯＲ (12) (2)",
 	}
 	got := stored()
 	for id, name := range want {
@@ -351,7 +358,7 @@ func TestNormalizeCategoryNames(t *testing.T) {
 		}
 	}
 	slices.Sort(renamedIDs)
-	if fmt.Sprint(renamedIDs) != "[a c l q2 t1 u2 y]" {
+	if fmt.Sprint(renamedIDs) != "[a c fl2 l q2 t1 u2 y]" {
 		t.Fatalf("renamed = %v", renamedIDs)
 	}
 	events := audits()
@@ -378,6 +385,19 @@ func TestNormalizeCategoryNames(t *testing.T) {
 	}
 	if connectors, err := db.ListConnectors(ctx); err != nil || len(connectors) != 1 || connectors[0].CategoryID != "a" {
 		t.Fatalf("connectors = %+v, %v", connectors, err)
+	}
+}
+
+// Keying a key changes nothing, and a joiner between an emoji and an arrow
+// draws one glyph, so that name differs from its parts.
+func TestCategoryKeyIsStable(t *testing.T) {
+	for _, name := range []string{"Dev", "가\u3164나", "\u2605\u200d\u2800x", "\U0001F600\u200d\U0001F600", "\U0001F642\u200d\u2194\ufe0f", "Ｔｅａｍ\u00a0 (2)", "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", "ß\u200dẞ", "\u0958\u2800\u200d"} {
+		if key := categoryKey(name); categoryKey(key) != key {
+			t.Errorf("key of %q = %q, keyed again %q", name, key, categoryKey(key))
+		}
+	}
+	if categoryKey("\U0001F642\u200d\u2194\ufe0f") == categoryKey("\U0001F642\u2194\ufe0f") {
+		t.Error("a joined emoji and arrow read the same as the two apart")
 	}
 }
 
