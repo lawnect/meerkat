@@ -141,6 +141,9 @@ func (s *Store) revokeAdminSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	// Who asked is read first: afterwards no session vouches for them.
 	caller, _ := s.sessionAdmin(r)
+	// MCP keys act for administrators too, so they end with the sessions
+	// (RevokeAllSessions deletes them as well; this counts those that worked).
+	keys, _ := s.control.DeleteAllMCPKeys(r.Context(), s.now())
 	revoked, err := s.control.RevokeAllSessions(r.Context())
 	// Even when revoking failed, the next request asks the database.
 	s.sessions.revokeAll()
@@ -148,7 +151,7 @@ func (s *Store) revokeAdminSessions(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 503, "persistence_failed")
 		return
 	}
-	s.audit(r, "security.admin_sessions_revoke", control.AuditEntry{ActorID: caller.ID, ActorEmail: caller.Email, ResourceType: "security", ResourceID: "admin_sessions", Detail: map[string]any{"sessions": revoked}})
+	s.audit(r, "security.admin_sessions_revoke", control.AuditEntry{ActorID: caller.ID, ActorEmail: caller.Email, ResourceType: "security", ResourceID: "admin_sessions", Detail: map[string]any{"sessions": revoked, "mcp_keys": keys}})
 	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	w.WriteHeader(http.StatusNoContent)
 }

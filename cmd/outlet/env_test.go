@@ -122,3 +122,18 @@ func TestAdminIPLimitFromEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// MCP stays off unless MEERKAT_MCP is true; a value that isn't a boolean
+// leaves it off and says so.
+func TestMCPFromEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		mcp   bool
+		warns bool
+	}{{"", false, false}, {"false", false, false}, {"true", true, false}, {" 1 ", true, false}, {"yes", false, true}} {
+		defaults, warnings := environmentDefaults(env(map[string]string{"MEERKAT_MCP": tc.value}))
+		if defaults.MCP != tc.mcp || (len(warnings) != 0) != tc.warns {
+			t.Fatalf("%q: mcp %v, warnings %v", tc.value, defaults.MCP, warnings)
+		}
+	}
+}

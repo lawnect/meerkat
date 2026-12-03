@@ -129,6 +129,24 @@ func (s *Store) getIPAddresses(w http.ResponseWriter, r *http.Request) {
 func (s *Store) changeIPAddress(w http.ResponseWriter, r *http.Request, action string, prospective func(control.IPAddresses) control.IPAddresses, save func() (control.IPAddress, error), created bool) {
 	s.saving.Lock()
 	defer s.saving.Unlock()
+	// The console's IP limit is out of MCP's reach, and so are the entries
+	// whose tags it lets in.
+	if _, ok := mcpCallerFrom(r.Context()); ok {
+		book, _, err := s.ipAddressBook(r.Context())
+		if err != nil {
+			fail(w, r, 503, "persistence_failed")
+			return
+		}
+		admin, err := s.control.AdminAccess(r.Context())
+		if err != nil && !errors.Is(err, control.ErrDamagedAdminAccess) {
+			fail(w, r, 503, "persistence_failed")
+			return
+		}
+		if touchesConsoleTags(book, prospective(book), admin.AllowedTags) {
+			fail(w, r, 403, "mcp_console_tag")
+			return
+		}
+	}
 	if ip, public := requestOrigin(r); public {
 		book, _, err := s.ipAddressBook(r.Context())
 		if err != nil {
@@ -229,4 +247,29 @@ func (s *Store) deleteIPAddress(w http.ResponseWriter, r *http.Request) {
 	s.changeIPAddress(w, r, "security.ip_address_delete",
 		func(book control.IPAddresses) control.IPAddresses { return book.Without(id) },
 		func() (control.IPAddress, error) { return s.control.DeleteIPAddress(r.Context(), id, s.now()) }, false)
+}
+
+// touchesConsoleTags reports whether going from before to after adds,
+// removes or changes an entry that carries, before or after, one of the
+// console limit's tags.
+func touchesConsoleTags(before, after control.IPAddresses, tags []string) bool {
+	if len(tags) == 0 {
+		return false
+	}
+	console := func(e control.IPAddress) bool {
+		return slices.ContainsFunc(e.Tags, func(tag string) bool {
+			return slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, tag) })
+		})
+	}
+	same := func(a, b control.IPAddress) bool {
+		return a.ID == b.ID && a.Range == b.Range && a.Note == b.Note && slices.Equal(a.Tags, b.Tags)
+	}
+	for _, pair := range [][2][]control.IPAddress{{before.Entries, after.Entries}, {after.Entries, before.Entries}} {
+		for _, e := range pair[0] {
+			if !slices.ContainsFunc(pair[1], func(o control.IPAddress) bool { return same(e, o) }) && console(e) {
+				return true
+			}
+		}
+	}
+	return false
 }

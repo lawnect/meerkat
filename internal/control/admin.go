@@ -302,10 +302,14 @@ func (d *Database) RevokeSession(ctx context.Context, token string) error {
 
 // revokeSessions ends the live sessions of one administrator, or of all of
 // them when adminID is empty, and returns how many it ended. Expired ones
-// are left alone: they cannot authenticate anyway.
+// are left alone: they cannot authenticate anyway. The administrators' MCP
+// keys go too: a key is a session that would outlive the sign-out.
 func revokeSessions(ctx context.Context, q interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, adminID string) (int, error) {
+	if _, err := q.ExecContext(ctx, "DELETE FROM mcp_keys WHERE ? = '' OR admin_id = ?", adminID, adminID); err != nil {
+		return 0, err
+	}
 	result, err := q.ExecContext(ctx, `UPDATE sessions SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 		WHERE revoked_at IS NULL AND julianday(expires_at) > julianday('now') AND (? = '' OR admin_id = ?)`, adminID, adminID)
 	if err != nil {

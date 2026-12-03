@@ -11,6 +11,7 @@
 | /api/v1/* | 관리자 UI/API | 관리자 세션 또는 관리자 API 토큰 |
 | /connector/v1/enrollment | Connector 등록·재연결 | 재사용 가능한 실행 토큰 + HTTPS |
 | /connector/v1/* | heartbeat·설정·터널 제어 | Connector별 실행 토큰 또는 기존 자격 증명 |
+| /mcp | AI 클라이언트(MCP, `MEERKAT_MCP=true`일 때만) | 관리자가 발급한 MCP 키(허용 IP, 최대 24시간) |
 
 Connector는 항상 연결을 먼저 시작한다. 공인 Outlet은 외부 HTTP/HTTPS와 등록 endpoint를 제외하고 Connector 관리 포트를 직접 공개하지 않는다.
 
@@ -229,7 +230,7 @@ SSH 터널로 접속하는 **로컬 관리 포트**의 로그인은 코드 없�
  "total": 1}
 ~~~
 
-`source`는 `public`(인터넷 경로), `local`(로컬 관리 포트), `system`(Outlet이 스스로 한 작업. 시작할 때의 터널 분류 이름 정리) 중 하나이고, `ip`는 `public`일 때만 Caddy가 전달한 접속 주소이며 그 밖에는 `null`이다. `actor_email`은 세션의 관리자이며, 관리자 계정이 생기기 전 설정 토큰으로 한 작업과 알 수 없는 시도에서는 `null`(로그인 실패는 시도한 이메일)이다. `detail`은 비밀이 아닌 필드만 담는다. 토큰, 비밀번호, 인증 코드, 봇 토큰은 기록하지 않는다. 기록은 요청을 기다리게 하지 않는다. 항목은 작업 시각과 ID를 붙여 메모리 큐에 넣고 백그라운드에서 묶어 쓴다. 데이터베이스가 받지 못하면 메모리에 두고 다시 시도하며, 메모리 한도를 넘으면 데이터 디렉터리의 `spool/audit/`에 파일로 옮겼다가 쓰기 작업이 한가할 때 다시 쓴다. 같은 ID는 한 번만 저장되므로 다시 써도 중복되지 않는다. 큐와 파일 한도까지 모두 넘으면 그 항목은 버리고 개수를 로그에 남기지만 요청은 그대로 처리한다. 종료할 때는 남은 항목을 쓰거나 파일로 옮긴 뒤 데이터베이스를 닫는다. 목록은 작업 시각 순서다.
+`source`는 `public`(인터넷 경로), `local`(로컬 관리 포트), `system`(Outlet이 스스로 한 작업. 시작할 때의 터널 분류 이름 정리), `mcp`(MCP 키로 한 작업, 아래 MCP 참고) 중 하나이고, `ip`는 `public`일 때와 공개 경로로 들어온 `mcp`일 때만 Caddy가 전달한 접속 주소이며 그 밖에는 `null`이다. `actor_email`은 세션의 관리자이며, 관리자 계정이 생기기 전 설정 토큰으로 한 작업과 알 수 없는 시도에서는 `null`(로그인 실패는 시도한 이메일)이다. `detail`은 비밀이 아닌 필드만 담는다. 토큰, 비밀번호, 인증 코드, 봇 토큰은 기록하지 않는다. 기록은 요청을 기다리게 하지 않는다. 항목은 작업 시각과 ID를 붙여 메모리 큐에 넣고 백그라운드에서 묶어 쓴다. 데이터베이스가 받지 못하면 메모리에 두고 다시 시도하며, 메모리 한도를 넘으면 데이터 디렉터리의 `spool/audit/`에 파일로 옮겼다가 쓰기 작업이 한가할 때 다시 쓴다. 같은 ID는 한 번만 저장되므로 다시 써도 중복되지 않는다. 큐와 파일 한도까지 모두 넘으면 그 항목은 버리고 개수를 로그에 남기지만 요청은 그대로 처리한다. 종료할 때는 남은 항목을 쓰거나 파일로 옮긴 뒤 데이터베이스를 닫는다. 목록은 작업 시각 순서다.
 
 감사 로그는 추가만 가능하다. SQLite 트리거가 `audit_events`의 모든 `UPDATE`와 `DELETE`(`REPLACE` 포함)를 `audit log is append-only`로 중단하고, 삭제·수정·정리 API와 보관 기간은 없다. 데이터베이스 파일에 직접 접근할 수 있는 사람은 트리거를 지울 수 있으므로 파일 권한(0600)과 서버 접근 통제가 전제다.
 
@@ -485,6 +486,24 @@ POST   https://<보호 주소>/.meerkat/access/logout
 - `finish`는 그 주소에 발급된 티켓만 받아 세션 쿠키로 바꾸고 원래 경로로 보낸다.
 - `logout`은 같은 주소에서 보낸 `POST`일 때만 세션 쿠키를 지우고, `return`이 있으면 그 경로로 보낸다(`303`). `GET`이나 다른 사이트(같은 도메인의 다른 주소 포함)에서 온 요청은 지우지 않고 확인 버튼만 보여 준다.
 - `/.meerkat/access/` 아래 경로는 Outlet이 처리하며, 기본 차단 규칙보다 먼저 확인한다.
+
+### MCP
+
+~~~
+GET    /api/v1/mcp
+PUT    /api/v1/mcp
+POST   /api/v1/mcp/keys
+DELETE /api/v1/mcp/keys/{id}
+POST   /mcp
+~~~
+
+`/mcp`는 AI 클라이언트용 MCP 엔드포인트다. 환경 변수 `MEERKAT_MCP=true`가 없으면 모든 메서드에 `404`로 응답하며(`/api/v1/mcp`의 `available: false`), 콘솔에서 켤 수 없다(`PUT /api/v1/mcp`의 `{"enabled": true}`는 `409 mcp_unavailable`). 환경 변수로 켜져 있으면 `PUT /api/v1/mcp`의 `{"enabled": bool}`로 콘솔에서 끄고 켤 수 있으며, 저장한 적이 없으면 켜짐이다(`mcp.update` 감사 기록). `GET /api/v1/mcp`는 `available`, `enabled`, `endpoint`(관리 주소의 `/mcp`, 도메인 전에는 `null`), `keys`(최신순, 만료 후 7일까지), 요청 주소 `client`·`client_range`·`client_shared`(관리 콘솔 접근 제한과 같음), `max_keys`(20), `max_hours`(24), `tools`(`read`: 조회 키가 쓸 수 있는 도구 수, `write`: 전체 도구 수)를 반환한다. 키 항목은 `id`, `name`, `access`(`read`|`write`), `ranges`, `created_by`(발급한 관리자 이메일), `created_at`, `expires_at`, `last_used_at`(1분 단위로 기록, 없으면 `null`), `expired`이며, 키 값과 해시는 어떤 응답에도 없다.
+
+`POST /api/v1/mcp/keys`는 `{"name", "access", "ranges", "hours"}`를 모두 받는다. `name`은 앞뒤 공백을 지운 1–64자(제어 문자, 줄·문단 구분, 방향 제어 문자 불가), `access`는 `read`(GET 도구만) 또는 `write`(모든 도구), `ranges`는 1–20개의 IP 또는 CIDR이며 IPv4는 /16, IPv6는 /48 이상의 접두어만 받는다(IPv4-mapped 대역은 IPv4로 저장). `hours`는 1–24다. 어기면 `400 invalid_mcp_key`, 환경 변수로 꺼져 있으면 `409 mcp_unavailable`, 콘솔에서 꺼져 있으면 `409 mcp_disabled`, 만료되지 않은 키가 이미 20개면 `409 too_many_mcp_keys`, 로그인한 관리자 세션이 아니면(초기 설정 전 bootstrap 토큰 등) `403 admin_session_required`다. 성공하면 `201 {"key": {...}, "value": "meerkat_mcp_<43자>"}`이고 값은 이때만 나온다. 데이터베이스에는 값의 SHA-256만 저장한다(`mcp_keys` 테이블, 마이그레이션 20). `mcp.key_create` 감사 기록의 `detail`은 `name`, `access`, `ranges`, `expires_at`이다. `DELETE /api/v1/mcp/keys/{id}`는 `204`이고 키는 즉시 동작하지 않는다(`mcp.key_delete`). 없는 키는 `404 mcp_key_not_found`다. 삭제는 MCP가 꺼져 있어도 된다. 관리자의 세션을 끝내는 모든 작업은 그 관리자의 MCP 키도 같은 트랜잭션에서 삭제한다. `POST /api/v1/security/admin/sessions/revoke`는 모든 키를 삭제하고 그때까지 동작하던 키의 수를 `security.admin_sessions_revoke`의 `detail.mcp_keys`에 남기며, 관리자 접근 복구(`POST /api/v1/setup/recover`)와 관리자를 로그아웃시키는 SSO 설정 변경도 해당 관리자의 키를 삭제한다.
+
+`POST /mcp`는 Streamable HTTP 전송의 세션 없는 형태다. 요청마다 `Authorization: Bearer <키>`, `Content-Type: application/json`, JSON-RPC 메시지 하나(1 MiB 이하, 배치 불가)를 보내고, 요청에는 JSON 객체 하나로, 알림에는 `202`로 응답한다. 다른 메서드는 `405`다(서버가 먼저 보내는 스트림 없음). 지원하는 프로토콜은 `2025-11-25`, `2025-06-18`, `2025-03-26`이며 `initialize`에서 고른다. 그 밖의 `MCP-Protocol-Version` 헤더는 `400`이고, `initialize` 없는 개정판의 `server/discover`도 `400`(`-32601`)으로 답해 클라이언트가 `initialize`로 돌아오게 한다. 다른 관리 API 쓰기 요청과 같이 브라우저의 교차 출처 요청은 `403 cross_origin_request`다. 키가 없거나 없는 키이면 `401`(`WWW-Authenticate: Bearer`), 만료된 키와, SSO로만 로그인하는 발급 관리자가 허용 목록에서 빠진 경우도 `401`이다. 요청 주소가 키의 `ranges` 밖이면 `403`(본문에 요청 주소), 콘솔에서 MCP가 꺼져 있으면 `403`이다. 거부는 `mcp.key_refused`(`detail.reason`: `unknown_key`, `expired`, `admin_not_allowed`, `address_not_allowed`, `disabled`)로 기록하며, 세션 없는 요청의 감사 예산(분당 60건)을 함께 쓴다. 공개 관리 주소에서는 관리 콘솔 접근 제한이 먼저 적용된다.
+
+지원하는 메서드는 `initialize`(`instructions`에 사용 규칙), `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`(`meerkat://guide`)다. 도구는 관리 API 경로 하나씩에 대응하고(`get_guide`만 서버가 직접 답함), 인자는 경로·쿼리 매개변수와 요청 본문 `body`다. `tools/call`은 같은 프로세스 안에서 해당 경로의 핸들러를 호출하므로 검사, 응답, 오류 코드, 감사 기록이 콘솔과 같다. 응답 본문(1 MiB까지, 넘으면 잘렸다고 표시)은 텍스트로, HTTP 4xx·5xx는 `isError: true`와 `HTTP <상태>: <본문>`으로 돌려준다. `read` 키에는 GET 도구만 보이고, 다른 도구를 부르면 JSON-RPC 오류(`-32602`)다. 도구 목록에 없는 경로는 호출할 수 없으며, 핸들러의 관리자 확인이 도구가 지정한 경로(`Request.Pattern`)인지 다시 확인한다(`403 mcp_route_refused`). 초기 설정, 로그인·로그아웃, SSO 변경·테스트, 로그인 보안 코드, Telegram 변경·테스트·삭제, 관리 콘솔 접근 제한 변경, 관리자 세션 전체 종료, MCP 설정과 키, CSV 내려받기, 진단 trace는 도구가 아니다. IP 주소록에서 관리 콘솔 접근 제한의 `allowed_tags`에 있는 태그가 붙어 있었거나 붙게 될 항목을 MCP로 추가·변경·삭제하면 `403 mcp_console_tag`다. MCP 도구가 남기는 감사 기록은 `source: "mcp"`, 작업자는 키를 발급한 관리자, `ip`는 공개 주소일 때의 요청 주소이며, `detail`에 `mcp_key`(키 이름)와 `mcp_key_id`가 추가된다.
 
 ### 관찰
 

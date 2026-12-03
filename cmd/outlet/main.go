@@ -77,7 +77,7 @@ func run() error {
 		return err
 	}
 	cfg.CaddyUpstream, cfg.CaddyMetrics = upstream, metrics
-	slog.Info("settings from the environment", "sso", defaults.SSO != nil, "telegram", defaults.Telegram != nil, "caddy_upstream", upstream, "caddy_metrics", metrics)
+	slog.Info("settings from the environment", "sso", defaults.SSO != nil, "telegram", defaults.Telegram != nil, "mcp", defaults.MCP, "caddy_upstream", upstream, "caddy_metrics", metrics)
 	if defaults.AdminIPLimitLifted {
 		slog.Warn("MEERKAT_ADMIN_IP_LIMIT=false: the admin console answers every address, whatever its saved IP limit")
 	}

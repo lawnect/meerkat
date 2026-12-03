@@ -23,6 +23,9 @@ services:
       # Set MEERKAT_ADMIN_IP_LIMIT=false in compose.env and run up -d again to
       # lift the console's saved IP limit when locked out without SSH.
       MEERKAT_ADMIN_IP_LIMIT: ${MEERKAT_ADMIN_IP_LIMIT:-}
+      # MEERKAT_MCP=true makes the MCP endpoint (/mcp) available; the console
+      # can then turn it off. Unset, it is off and the console can't turn it on.
+      MEERKAT_MCP: ${MEERKAT_MCP:-}
     volumes:
       - "${MEERKAT_DEPLOY_DIR:?set MEERKAT_DEPLOY_DIR}/configs/outlet.json:/config/outlet.json:ro"
       - "${MEERKAT_DEPLOY_DIR}/configs/api-cert.pem:/config/api-cert.pem:ro"

@@ -26,6 +26,9 @@ type Defaults struct {
 	AdminLabel string
 	// AdminIPLimitLifted ignores the stored admin console IP limit.
 	AdminIPLimitLifted bool
+	// MCP makes the MCP endpoint available (MEERKAT_MCP=true). Without it
+	// the endpoint isn't there and the console can't turn it on.
+	MCP bool
 }
 
 // SetDefaults installs the environment's settings. Call it once, before the

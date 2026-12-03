@@ -17,13 +17,14 @@
   import { toast } from 'svelte-sonner';
   import { api, errorMessage } from '../api';
   import { intlLocale, translations } from '../i18n.svelte';
-  import { Alert12, Alert20, ArrowBidirectionalUpDown12, ArrowExit, ArrowUndo, Delete, Key, NumberSymbol, Save, Send, Shield12, Warning } from '../icons';
+  import { Alert12, Alert20, ArrowBidirectionalUpDown12, ArrowExit, ArrowUndo, Bot12, Delete, Key, NumberSymbol, Save, Send, Shield12, Warning } from '../icons';
   import type { AlertRules, AlertSettings } from '../types';
   import BannedClients from '../components/BannedClients.svelte';
   import BlockRuleSettings from '../components/BlockRuleSettings.svelte';
   import ConnectionLimitSettings from '../components/ConnectionLimitSettings.svelte';
   import HstsSettings from '../components/HstsSettings.svelte';
   import AdminAccessSettings from '../components/AdminAccessSettings.svelte';
+  import McpSettings from '../components/McpSettings.svelte';
   import RateLimitSettings from '../components/RateLimitSettings.svelte';
   import TunnelGuardSettings from '../components/TunnelGuardSettings.svelte';
   import InfoTooltip from '../components/InfoTooltip.svelte';
@@ -39,6 +40,7 @@
     tabAlerts: 'Alerts',
     tabSecurity: 'Security',
     tabConnection: 'Connections',
+    tabMcp: 'MCP',
     loadFailed: (code: string) => `Couldn't load settings: ${code}`,
     telegram: 'Telegram',
     verified: 'Verified',
@@ -144,6 +146,7 @@
     tabAlerts: '알림',
     tabSecurity: '보안',
     tabConnection: '연결',
+    tabMcp: 'MCP',
     loadFailed: (code: string) => `설정을 불러오는 중 오류가 발생했습니다: ${code}`,
     telegram: 'Telegram',
     verified: '인증됨',
@@ -247,7 +250,7 @@
 
   type RuleKey = keyof AlertRules;
   // 탭은 주소(?tab=security)가 단일 출처입니다. 감사 로그는 관찰 화면에 있습니다. 요청 제한과 연결 제한은 찾기 쉽도록 보안과 나눈 연결 탭에 둡니다.
-  const tabs = ['alerts', 'security', 'connection'] as const;
+  const tabs = ['alerts', 'security', 'connection', 'mcp'] as const;
   const tab = $derived(oneOf('tab', tabs, 'alerts'));
 
   const ruleKeys: RuleKey[] = ['tunnel_down', 'service_down', 'tunnel_unstable', 'route_error', 'dns_failure', 'error_spike', 'latency', 'rate_limit', 'disk_low', 'memory_low', 'outlet_restart', 'login'];
@@ -389,6 +392,7 @@
       <Tabs.Trigger value="alerts"><Alert12 class="size-3" aria-hidden="true" />{t().tabAlerts}</Tabs.Trigger>
       <Tabs.Trigger value="security"><Shield12 class="size-3" aria-hidden="true" />{t().tabSecurity}</Tabs.Trigger>
       <Tabs.Trigger value="connection"><ArrowBidirectionalUpDown12 class="size-3" aria-hidden="true" />{t().tabConnection}</Tabs.Trigger>
+      <Tabs.Trigger value="mcp"><Bot12 class="size-3" aria-hidden="true" />{t().tabMcp}</Tabs.Trigger>
     </Tabs.List>
     <Tabs.Content value="alerts" class="grid min-w-0 gap-4">
         <Card.Root size="sm" role="region" aria-labelledby="telegram-title">
@@ -620,6 +624,9 @@
     <Tabs.Content value="connection" class="grid min-w-0 gap-4">
       <RateLimitSettings />
       <ConnectionLimitSettings />
+    </Tabs.Content>
+    <Tabs.Content value="mcp" class="grid min-w-0 gap-4">
+      {#if tab === 'mcp'}<McpSettings />{/if}
     </Tabs.Content>
   </Tabs.Root>
 {/if}

@@ -72,6 +72,14 @@ func environmentDefaults(getenv func(string) string) (control.Defaults, []string
 		defaults.AdminIPLimitLifted = !limit
 	}
 
+	// MCP is off unless the environment makes it available; the console can
+	// then turn it off again, but never on without this.
+	if mcp, err := boolean("MEERKAT_MCP", false); err != nil {
+		warnings = append(warnings, err.Error()+"; MCP stays off")
+	} else {
+		defaults.MCP = mcp
+	}
+
 	issuer := value("MEERKAT_OIDC_ISSUER")
 	if issuer == "" {
 		for _, name := range []string{"MEERKAT_OIDC_CLIENT_ID", "MEERKAT_OIDC_CLIENT_SECRET", "MEERKAT_ADMIN_EMAILS", "MEERKAT_ADMIN_GROUPS"} {

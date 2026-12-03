@@ -21,10 +21,11 @@ func TestCategoryMigrationKeepsConnectors(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "control.db")
 	all := migrations
-	if all[len(all)-1].version != 19 {
-		t.Fatalf("last migration = %d, want the categories one", all[len(all)-1].version)
+	categories := slices.IndexFunc(all, func(m migration) bool { return m.version == 19 })
+	if categories < 0 {
+		t.Fatal("no categories migration")
 	}
-	migrations = all[:len(all)-1]
+	migrations = all[:categories]
 	db, err := Open(ctx, path)
 	if err != nil {
 		migrations = all
@@ -45,7 +46,7 @@ func TestCategoryMigrationKeepsConnectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if version, err := db.Version(ctx); err != nil || version != 19 {
+	if version, err := db.Version(ctx); err != nil || version != all[len(all)-1].version {
 		t.Fatalf("version = %d, %v", version, err)
 	}
 	connectors, err := db.ListConnectors(ctx)

@@ -1,4 +1,4 @@
-import type { AccessCondition, AccessCounts, AccessLogEntry, AccessMetrics, AccessPoliciesView, AccessPolicy, AccessProviderView, AccessToken, AccessTokenInput, AccessTokensView, CreatedAccessToken, AddressMode, AlertRules, AlertSettings, AuditEvent, BlockCondition, BlockOperator, BlockRule, BlockRulesView, ClientBan, ClientBanSettings, ClientBansView, ConnectionLimits, HstsSettings, IpAddressEntry, IpAddressesView, IpAddressInput, IpTagUse, AdminAccessSettings, AdminAccessView, RateLimitSettings, Connector, ConnectorCategory, DomainMode, FailureCause, FailureLogEntry, LatencySeries, LatencyStats, LogSettings, LogView, Outlet, RequestLogEntry, RequestTopRow, RequestTopView, Route, Service, SsoSettings, Target, TunnelGuardSettings, TunnelGuardView, UsageBucket, UsageSeries, UsageUnit } from './types';
+import type { AccessCondition, AccessCounts, AccessLogEntry, AccessMetrics, AccessPoliciesView, AccessPolicy, AccessProviderView, AccessToken, AccessTokenInput, AccessTokensView, CreatedAccessToken, AddressMode, AlertRules, AlertSettings, AuditEvent, BlockCondition, BlockOperator, BlockRule, BlockRulesView, ClientBan, ClientBanSettings, ClientBansView, ConnectionLimits, CreatedMcpKey, HstsSettings, McpKey, McpKeyInput, McpView, IpAddressEntry, IpAddressesView, IpAddressInput, IpTagUse, AdminAccessSettings, AdminAccessView, RateLimitSettings, Connector, ConnectorCategory, DomainMode, FailureCause, FailureLogEntry, LatencySeries, LatencyStats, LogSettings, LogView, Outlet, RequestLogEntry, RequestTopRow, RequestTopView, Route, Service, SsoSettings, Target, TunnelGuardSettings, TunnelGuardView, UsageBucket, UsageSeries, UsageUnit } from './types';
 import { isIpRange, splitScope } from './ipScope.svelte';
 import { accessDecisions, accessMethods, accessRequesters, failureCauseGroups, failureCauses, refusedCauses, requestClasses, requestTopPeriods, requestTopSorts, serviceCauses } from './types';
 
@@ -529,6 +529,9 @@ const AUDIT_SAMPLES: Array<[string, string, string, string]> = [
   ['session.logout', 'session', 'dev@example.test', '{}'],
   // Outlet이 시작할 때 같게 읽히는 카테고리 이름에 번호를 붙인 기록입니다.
   ['connector.category_rename', 'connector_category', 'cat-lab-2', '{"name":"홈랩 (2)","previous":"홈랩","reason":"name_rules"}'],
+  // MCP 키로 한 변경은 발급한 관리자의 기록이고, 출처는 mcp, detail에 키 이름이 남습니다.
+  ['route.create', 'route', 'grafana.example.test', '{"service":"grafana","mcp_key":"김OO 노트북 Claude Code","mcp_key_id":"mcp-laptop"}'],
+  ['mcp.key_create', 'mcp_key', 'mcp-laptop', '{"name":"김OO 노트북 Claude Code","access":"write","ranges":["203.0.113.24"],"expires_at":"2026-12-04T17:00:00.000Z"}'],
 ];
 const auditEvents: AuditEvent[] = Array.from({ length: 128 }, (_, index) => {
   const sample = AUDIT_SAMPLES[index % AUDIT_SAMPLES.length];
@@ -537,15 +540,29 @@ const auditEvents: AuditEvent[] = Array.from({ length: 128 }, (_, index) => {
   const [action, resource_type, resource_id, detail] = once ? AUDIT_SAMPLES[0] : sample;
   const local = index % 9 === 4;
   const system = action === 'connector.category_rename';
+  const mcp = detail.includes('"mcp_key"');
   return {
     id: `audit-${128 - index}`,
     created_at: new Date(Date.now() - index * 47 * 60000).toISOString(),
     actor_email: system ? null : action === 'session.login_failed' ? 'admin@example.test' : 'dev@example.test',
     action, resource_type, resource_id, detail: JSON.parse(detail) as Record<string, unknown>,
-    source: system ? 'system' : local ? 'local' : 'public',
-    ip: local || system ? null : `203.0.113.${(index * 7) % 250}`,
-    user_agent: local || system ? null : 'Chrome on macOS',
+    source: system ? 'system' : mcp ? 'mcp' : local ? 'local' : 'public',
+    ip: (local && !mcp) || system ? null : mcp ? mockClient : `203.0.113.${(index * 7) % 250}`,
+    user_agent: (local && !mcp) || system ? null : mcp ? 'claude-code/2.4.1' : 'Chrome on macOS',
   };
+});
+// MCP 데모 상태. 실제 Outlet은 환경 변수 MEERKAT_MCP=true일 때만 available입니다. 주소에 ?mcp=off를 붙이면 꺼진 상태를 봅니다.
+const mcpAvailable = typeof location === 'undefined' || new URLSearchParams(location.search).get('mcp') !== 'off';
+let mcpEnabled = true;
+const hourFromNow = (hours: number): string => new Date(Date.now() + hours * 3600000).toISOString();
+let mcpKeys: McpKey[] = [
+  { id: 'mcp-laptop', name: '김OO 노트북 Claude Code', access: 'write', ranges: [mockClient], created_by: 'dev@example.test', created_at: hourFromNow(-2), expires_at: hourFromNow(6), last_used_at: hourFromNow(-0.2), expired: false },
+  { id: 'mcp-report', name: '주간 보고 자동화', access: 'read', ranges: ['198.51.100.0/24', '2001:db8:10::/48'], created_by: 'ops@example.test', created_at: hourFromNow(-20), expires_at: hourFromNow(4), last_used_at: null, expired: false },
+  { id: 'mcp-old', name: '장애 분석', access: 'write', ranges: ['203.0.113.0/24'], created_by: 'dev@example.test', created_at: hourFromNow(-50), expires_at: hourFromNow(-26), last_used_at: hourFromNow(-30), expired: true },
+];
+const mcpView = (): McpView => ({
+  available: mcpAvailable, enabled: mcpEnabled, endpoint: state.outlet.domain ? `https://${adminHostname(state.outlet.domain)}/mcp` : null,
+  keys: structuredClone(mcpKeys), client: mockClient, client_range: mockClient, client_shared: false, max_keys: 20, max_hours: 24, tools: { read: 33, write: 68 },
 });
 const alertsResponse = (): AlertSettings => structuredClone(alerts);
 // 도메인을 모두 지우면 관리자 호스트가 없어 리디렉션 URI도 만들 수 없습니다.
@@ -1562,6 +1579,43 @@ export async function mockApi(url: string, options: RequestInit = {}): Promise<u
     if (!issuer) fail('invalid_issuer');
     if (new URL(issuer).hostname.endsWith('.invalid')) fail('provider_unreachable');
     return { authorization_endpoint: `${issuer}/o/oauth2/v2/auth` };
+  }
+  if (path === '/api/v1/mcp' && method === 'GET') return mcpView();
+  if (path === '/api/v1/mcp' && method === 'PUT') {
+    const body = input as { enabled?: unknown };
+    if (typeof body.enabled !== 'boolean') fail('invalid_request');
+    if (body.enabled && !mcpAvailable) fail('mcp_unavailable');
+    mcpEnabled = body.enabled;
+    return mcpView();
+  }
+  if (path === '/api/v1/mcp/keys' && method === 'POST') {
+    // 실제 Outlet처럼 이름 1–64자, 권한, 1–20개의 IP 대역(IPv4 /16·IPv6 /48보다 좁게), 1–24시간만 받습니다.
+    const body = input as Partial<McpKeyInput>;
+    if (!mcpAvailable) fail('mcp_unavailable');
+    if (!mcpEnabled) fail('mcp_disabled');
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const ranges = Array.isArray(body.ranges) ? [...new Set(body.ranges.map((range) => String(range).trim().toLowerCase()))] : [];
+    const narrow = (range: string): boolean => {
+      const [address, bits] = range.split('/');
+      if (!/^[0-9a-f:.]+$/.test(address)) return false;
+      if (bits === undefined) return true;
+      const prefix = Number(bits);
+      return Number.isInteger(prefix) && (address.includes(':') ? prefix >= 48 && prefix <= 128 : prefix >= 16 && prefix <= 32);
+    };
+    if (!name || [...name].length > 64 || (body.access !== 'read' && body.access !== 'write') || !ranges.length || ranges.length > 20 || !ranges.every(narrow)
+      || typeof body.hours !== 'number' || !Number.isInteger(body.hours) || body.hours < 1 || body.hours > 24) fail('invalid_mcp_key');
+    if (mcpKeys.filter((key) => !key.expired).length >= 20) fail('too_many_mcp_keys');
+    const key: McpKey = { id: Math.random().toString(36).slice(2, 14), name, access: body.access as McpKey['access'], ranges, created_by: 'dev@example.test', created_at: new Date().toISOString(), expires_at: hourFromNow(body.hours as number), last_used_at: null, expired: false };
+    mcpKeys = [key, ...mcpKeys];
+    const secret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return { key: structuredClone(key), value: `meerkat_mcp_${secret}` } satisfies CreatedMcpKey;
+  }
+  const mcpKeyMatch = path.match(/^\/api\/v1\/mcp\/keys\/([^/]+)$/);
+  if (mcpKeyMatch && method === 'DELETE') {
+    const id = decodeURIComponent(mcpKeyMatch[1]);
+    if (!mcpKeys.some((key) => key.id === id)) fail('mcp_key_not_found');
+    mcpKeys = mcpKeys.filter((key) => key.id !== id);
+    return undefined;
   }
   if (path === '/api/v1/security/admin-access' && method === 'GET') return adminAccessView();
   if (path === '/api/v1/security/admin-access' && method === 'PUT') {

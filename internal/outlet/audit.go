@@ -2,6 +2,7 @@ package outlet
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/mail"
 	"strconv"
@@ -54,6 +55,18 @@ func (s *Store) record(r *http.Request, action string, e control.AuditEntry, ano
 	}, r.UserAgent())
 	if utf8.RuneCountInString(e.UserAgent) > maxAuditUserAgent {
 		e.UserAgent = string([]rune(e.UserAgent)[:maxAuditUserAgent])
+	}
+	if caller, ok := mcpCallerFrom(r.Context()); ok {
+		// An MCP tool call acts for the administrator who issued the key;
+		// the entry names the key too.
+		e.Source = "mcp"
+		if e.ActorID == "" && e.ActorEmail == "" {
+			e.ActorID, e.ActorEmail = caller.admin.ID, caller.admin.Email
+		}
+		detail := make(map[string]any, len(e.Detail)+2)
+		maps.Copy(detail, e.Detail)
+		detail["mcp_key"], detail["mcp_key_id"] = caller.key.Name, caller.key.ID
+		e.Detail = detail
 	}
 	if e.ActorID == "" && e.ActorEmail == "" {
 		if admin, ok := s.sessionAdmin(r); ok {

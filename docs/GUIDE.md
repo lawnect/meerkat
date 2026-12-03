@@ -67,7 +67,7 @@ A release without a pre-release suffix also moves `latest`; `meerkat-v1.1.0-rc.1
 For the first run on a new server, follow the **Initial Outlet access** steps below. To update an existing installation,
 check the server's `compose.env` and `compose.outlet.yaml`, pull the image, and run Compose again.
 When a release changes `deploy/compose.outlet.yaml`, its notes say so; copy the new file to the server first. If you deploy
-with your own Compose file, such as one in Coolify, carry the change over there (0.6.2 passes `MEERKAT_ADMIN_IP_LIMIT` to the Outlet).
+with your own Compose file, such as one in Coolify, carry the change over there (0.6.2 passes `MEERKAT_ADMIN_IP_LIMIT` to the Outlet, 0.11.0 `MEERKAT_MCP`).
 If the GHCR package is private, run `docker login ghcr.io` on the VM with a GitHub token that has the `read:packages` scope.
 For production deployments, we recommend pinning a release such as `ghcr.io/lawnect/meerkat:v1.0.0` in `MEERKAT_IMAGE` (and `MEERKAT_CADDY_IMAGE`) instead of `latest`.
 
@@ -476,6 +476,21 @@ The admin console can sign in with an OpenID Connect provider (Google Workspace,
 
 Someone removed from the allowed lists doesn't keep a session for a day. Saving the settings ends the sessions of administrators bound to the provider whom the email and `@domain` list no longer names. The administrator who saves keeps their own sessions, so a mistyped group or domain can be corrected from the same console. Group membership can't be read again without the provider, so changing the allowed groups, the issuer, the client ID or the groups claim, or turning single sign-on off, ends the sessions of all of them, and the audit entry (`security.sso`) says why. A session doesn't record how it began, so an administrator with a password as well loses theirs too, and signs in again. Settings that change without being saved (from the environment) are checked when a session is read from the database again, once a minute: an administrator who signs in only with the provider is held to the email and domain list then. The ID token used for provider logout is kept in a `__Host-` cookie, and the provider's logout address is offered only to a request with a valid session.
 
+### MCP (AI clients)
+
+An AI client such as Claude Code, Claude Desktop or Cursor can manage Meerkat through the Outlet's MCP endpoint, `https://<admin address>/mcp` (Streamable HTTP, MCP 2025-03-26 to 2025-11-25, without sessions). Its tools call the same admin API as the console, with the permissions of the administrator who issued the key, so the AI can read and change tunnels, services, public addresses, domains, access protection, block rules, limits, alert rules and logs. What administrators sign in with stays out of its reach: single sign-on, login codes and the Telegram bot they go through, the admin console IP limit (and IP address book entries carrying the tags it uses), ending sessions, MCP itself, setup and file downloads. The tool `get_guide` (also the resource `meerkat://guide`) explains Meerkat to the model, and every tool says what it does, what it returns and which errors to expect.
+
+MCP is off unless the environment turns it on: set `MEERKAT_MCP=true` in `compose.env` and run `up -d` again. Without it `/mcp` answers 404, keys can't be issued, and Settings → MCP only says how to enable it. With it, the switch there turns MCP off again; keys then stop working until it is back on.
+
+Keys are issued under Settings → MCP by a signed-in administrator. Each key
+
+- acts for that administrator, and is either **read only** (read tools only) or **read and change**;
+- works only from its allowed IPs: at least one, with IPv4 prefixes of /16 or longer and IPv6 of /48 or longer. On the public admin address the console IP limit applies as well;
+- works for 1, 4, 8 or 24 hours, never longer than a day. Expired keys stay in the list for a week;
+- is shown once, when it is issued, with a `claude mcp add` command and a JSON configuration for other clients. The Outlet keeps only its SHA-256.
+
+Deleting a key ends it at once, and so does whatever ends its administrator's sessions: signing all administrators out, **Recover admin access**, or single sign-on settings that sign them out; a key of an administrator who signs in only with the provider also stops when the allowed lists no longer name them. Up to 20 unexpired keys can exist. Changes made through MCP are audited like the console's, as the issuing administrator, with source **MCP**, the client address, and the key's name in the detail (`mcp_key`). Issuing and deleting keys, switching MCP, and refused keys (`mcp.key_refused`: unknown, expired, outside the allowed IPs, or MCP off) are audited too; refusals share the budget of requests without a session.
+
 ### Settings from environment variables
 
 The Outlet also reads these settings from its environment, so a deployment can set them without the admin console. For Telegram, a value saved in the console overrides the environment; the console marks it **Set by environment** or **Overrides environment**, and **Revert to environment** drops the saved value. Single sign-on, the primary domain and the admin address set in the environment can't be edited in the console, so a wrong save can't lock administrators out.
@@ -488,6 +503,7 @@ The Outlet also reads these settings from its environment, so a deployment can s
 | `MEERKAT_ADMIN_EMAILS`, `MEERKAT_ADMIN_GROUPS` | Who signs in as administrator: emails or `@domain`, and groups. When both are set, a person must match both. |
 | `MEERKAT_PASSWORD_LOGIN` | `false` allows only single sign-on on public addresses (the local admin port over SSH still takes passwords). |
 | `MEERKAT_ADMIN_IP_LIMIT` | `false` lifts the admin console IP limit saved under Settings → Security, for an administrator locked out without SSH. `compose.outlet.yaml` passes it from `compose.env`; run `up -d` again after changing it. |
+| `MEERKAT_MCP` | `true` makes the MCP endpoint available for AI clients (see **MCP**). Unset or `false`, it is off and the console can't turn it on. `compose.outlet.yaml` passes it from `compose.env`; run `up -d` again after changing it. |
 | `MEERKAT_TELEGRAM_BOT_TOKEN`, `MEERKAT_TELEGRAM_CHAT_ID`, `MEERKAT_TELEGRAM_ENABLED` | Telegram alerts (enabled unless `false`). |
 | `MEERKAT_CADDY_UPSTREAM`, `MEERKAT_CADDY_METRICS` | Where Caddy reaches the Outlet (default `outlet:8080`) and where the Outlet reads Caddy's metrics (default `caddy:9090`). The public address check also connects to that host, on port 443. Set them when the services have other names, such as `outlet-k3x9:8080` and `caddy-k3x9:9090`, so Compose stacks don't collide. An invalid value stops the Outlet rather than fall back to a name another stack may use. Not shown in the console. |
 

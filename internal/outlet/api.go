@@ -95,7 +95,8 @@ func fail(w http.ResponseWriter, _ *http.Request, status int, code string) {
 	reply(w, status, contract.Error{Code: code, RequestID: w.Header().Get("X-Request-ID")})
 }
 
-func (s *Store) Handler() http.Handler {
+// apiMux routes the admin API, the Connector API and the MCP endpoint.
+func (s *Store) apiMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", dashboard.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, map[string]string{"status": "ok"}) })
@@ -193,6 +194,20 @@ func (s *Store) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/security/access-tokens/{id}", s.updateAccessToken)
 	mux.HandleFunc("DELETE /api/v1/security/access-tokens/{id}", s.deleteAccessToken)
 	mux.HandleFunc("POST /api/v1/connectors/{id}/enrollment-tokens", s.issueToken)
+	mux.HandleFunc("GET /api/v1/mcp", s.getMCP)
+	mux.HandleFunc("PUT /api/v1/mcp", s.putMCP)
+	mux.HandleFunc("POST /api/v1/mcp/keys", s.createMCPKey)
+	mux.HandleFunc("DELETE /api/v1/mcp/keys/{id}", s.deleteMCPKey)
+	// Every method, so the endpoint is equally absent when MCP is off.
+	endpoint := s.mcpHandler(mux)
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		mux.Handle(method+" "+mcpPath, endpoint)
+	}
+	return mux
+}
+
+func (s *Store) Handler() http.Handler {
+	mux := s.apiMux()
 	// Every public route is same-site with the management host, so
 	// SameSite=Strict still lets a tunneled app post a form to the admin API
 	// with the session cookie. Browsers label such writes cross-origin.
@@ -561,6 +576,10 @@ func (s *Store) heartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Store) admin(w http.ResponseWriter, r *http.Request) bool {
+	// An MCP tool call was let in by its key; it may reach its own route.
+	if caller, ok := mcpCallerFrom(r.Context()); ok {
+		return mcpAdmin(w, r, caller)
+	}
 	if s.control != nil {
 		complete, err := s.setupComplete(r)
 		if err != nil {

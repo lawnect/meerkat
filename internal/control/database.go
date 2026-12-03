@@ -351,6 +351,22 @@ CREATE TABLE connector_categories (
   created_at TEXT NOT NULL
 );
 ALTER TABLE connectors ADD COLUMN category_id TEXT REFERENCES connector_categories(id) ON DELETE SET NULL;
+`}, {version: 20, sql: `
+-- Keys an AI client sends to the Outlet's MCP endpoint (/mcp). Each acts for
+-- the administrator who issued it, from the listed client ranges only, until
+-- expires_at (at most a day after created_at). Only the secret's SHA-256 is
+-- kept. An Outlet older than this release ignores the table.
+CREATE TABLE mcp_keys (
+  id TEXT PRIMARY KEY,
+  admin_id TEXT NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  secret_hash TEXT NOT NULL UNIQUE,
+  access TEXT NOT NULL CHECK (access IN ('read', 'write')),
+  ranges TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  last_used_at TEXT
+);
 `}}
 
 func migrate(ctx context.Context, db *sql.DB) error {

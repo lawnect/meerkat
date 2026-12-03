@@ -227,7 +227,7 @@ export interface AuditEvent {
   action: string;
   resource_type: string;
   resource_id: string;
-  source: 'public' | 'local' | 'system' | string;
+  source: 'public' | 'local' | 'system' | 'mcp' | string;
   ip?: string | null;
   user_agent?: string | null;
   detail?: Record<string, unknown> | null;
@@ -648,6 +648,43 @@ export interface AccessTokenInput {
 // POST 응답. value는 이때 한 번만 보여 줍니다.
 export interface CreatedAccessToken {
   token: AccessToken;
+  value: string;
+}
+
+// MCP(GET/PUT /api/v1/mcp, POST /api/v1/mcp/keys, DELETE /api/v1/mcp/keys/{id}). AI 클라이언트가 /mcp로 접속해
+// 키를 발급한 관리자의 권한으로 콘솔의 기능(관리자 로그인 보안·MCP 자체·파일 내려받기 제외)을 씁니다.
+export type McpAccess = 'read' | 'write';
+export interface McpKey {
+  id: string;
+  name: string; // 1–64자
+  access: McpAccess; // read: 조회 도구만, write: 모든 도구
+  ranges: string[]; // 접속을 허용하는 클라이언트 IP 대역(1–20개, IPv4 /16·IPv6 /48보다 좁게)
+  created_by: string; // 발급한 관리자의 이메일. 키는 이 관리자의 권한으로 동작
+  created_at: string; // RFC 3339
+  expires_at: string; // RFC 3339, 발급 후 최대 24시간
+  last_used_at: string | null;
+  expired: boolean;
+}
+export interface McpView {
+  available: boolean; // 환경 변수 MEERKAT_MCP=true. 아니면 콘솔에서 켤 수 없음
+  enabled: boolean; // 콘솔의 스위치. available과 함께 참이어야 동작
+  endpoint: string | null; // 관리 주소의 /mcp, 도메인 전에는 null
+  keys: McpKey[]; // 최신순, 만료 후 7일까지 표시
+  client: string | null;
+  client_range: string | null;
+  client_shared: boolean;
+  max_keys: number;
+  max_hours: number;
+  tools: { read: number; write: number };
+}
+export interface McpKeyInput {
+  name: string;
+  access: McpAccess;
+  ranges: string[];
+  hours: number; // 1–24
+}
+export interface CreatedMcpKey {
+  key: McpKey;
   value: string;
 }
 
