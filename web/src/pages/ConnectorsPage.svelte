@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Add, ArrowReset20, ArrowRight, ArrowSync, ArrowTrending12, Box, Checkmark, Code, Copy, Cube20, Delete, Globe12, Grid, Home12, Info, Key, NumberSymbol, PlugConnected20, Search, Search20, Shield12, Storage, Tag, TextBulletListLtr, Warning } from '../icons';
+  import { Add, ArrowReset20, ArrowRight, ArrowSync, ArrowTrending12, Box, Checkmark, Code, Copy, Cube20, Delete, Globe12, Grid, Home12, Info, Key, NumberSymbol, Open12, PlugConnected20, Search, Search20, Shield12, Storage, Tag, TextBulletListLtr, Warning } from '../icons';
   import { onMount } from 'svelte';
   import { type FilterFn, createColumnHelper, createTable, renderComponent, renderSnippet } from '@tanstack/svelte-table';
   import DataTable from '../components/data-table/DataTable.svelte';
@@ -159,6 +159,9 @@
     noServicesYet: 'No services yet',
 
     name: 'Name',
+    accessUrls: 'URLs',
+    noAccessUrls: 'None',
+    openUrl: (url: string) => `Open ${url} in a new tab`,
     runName: 'Run name',
     runNameHelp: 'Used by the install command and container name; can\'t be changed',
     editName: 'Edit name',
@@ -331,6 +334,9 @@
     noServicesYet: '등록된 서비스가 없습니다',
 
     name: '이름',
+    accessUrls: '접속 URL',
+    noAccessUrls: '없음',
+    openUrl: (url: string) => `${url} 새 탭에서 열기`,
     runName: '실행 이름',
     runNameHelp: '설치 명령과 컨테이너 이름에 쓰여 바꿀 수 없습니다',
     editName: '이름 수정',
@@ -1298,6 +1304,18 @@
                     </Tooltip.Trigger>
                     <Tooltip.Content>{t().editDescription}</Tooltip.Content>
                   </Tooltip.Root>
+                </dd>
+                <!-- 접속 URL: 이 터널의 공개 주소마다 한 줄씩 새 탭으로 여는 링크입니다. -->
+                <dt class="self-start text-muted-foreground">{t().accessUrls}</dt>
+                <dd class="grid min-w-0 gap-1">
+                  {#each selectedHostnames as hostname (hostname)}
+                    <a href={`https://${hostname}`} target="_blank" rel="noopener noreferrer" class="inline-flex max-w-full min-w-0 items-center gap-1.5 justify-self-start text-link outline-none focus-visible:ring-3 focus-visible:ring-ring/50" aria-label={t().openUrl(`https://${hostname}`)}>
+                      <span class="wrap-anywhere">https://{hostname}</span>
+                      <Open12 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    </a>
+                  {:else}
+                    <span class="text-muted-foreground">{t().noAccessUrls}</span>
+                  {/each}
                 </dd>
                 <dt class="flex items-center gap-0.5 text-muted-foreground">{t().runName}<InfoTooltip id={`connector-run-name-help-${selected.id}`} label={t().runName} description={t().runNameHelp} /></dt>
                 <dd class="min-w-0 font-mono"><TruncateText text={selected.name} /></dd>
