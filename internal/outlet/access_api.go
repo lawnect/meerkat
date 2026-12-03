@@ -3,8 +3,6 @@ package outlet
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -165,29 +163,12 @@ type accessPoliciesView struct {
 	Revision string `json:"revision"`
 }
 
-func (s *Store) accessPoliciesView(ctx context.Context, policies control.AccessPolicies) (accessPoliciesView, error) {
+func (s *Store) accessPoliciesView(ctx context.Context, policies control.AccessPolicies, revision string) (accessPoliciesView, error) {
 	routing, err := s.control.Routing(ctx)
 	if err != nil {
 		return accessPoliciesView{}, err
 	}
-	return accessPoliciesView{Policies: policies.Policies, Addresses: routing.Hostnames(), Revision: policiesRevision(policies.Policies)}, nil
-}
-
-// policiesRevision is a digest of the list as GET shows it, so it changes
-// exactly when what an administrator saw would.
-func policiesRevision(policies []control.AccessPolicy) string {
-	raw, _ := json.Marshal(policies)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:16])
-}
-
-// currentPolicies are the saved policies as GET shows them.
-func (s *Store) currentPolicies(ctx context.Context) (control.AccessPolicies, error) {
-	policies, err := s.control.AccessPolicies(ctx)
-	if errors.Is(err, control.ErrStoredAccessPolicies) {
-		return policies.Readable(), nil
-	}
-	return policies, err
+	return accessPoliciesView{Policies: policies.Policies, Addresses: routing.Hostnames(), Revision: revision}, nil
 }
 
 func (s *Store) getAccessPolicies(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +177,7 @@ func (s *Store) getAccessPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 	// Saved policies that no longer pass the checks show as read, to be
 	// fixed and saved again.
-	policies, err := s.control.AccessPolicies(r.Context())
+	policies, revision, err := s.control.AccessPoliciesWithRevision(r.Context())
 	damaged := errors.Is(err, control.ErrStoredAccessPolicies)
 	if err != nil && !damaged {
 		fail(w, r, 503, "persistence_failed")
@@ -205,8 +186,7 @@ func (s *Store) getAccessPolicies(w http.ResponseWriter, r *http.Request) {
 	if damaged {
 		policies = policies.Readable()
 	}
-	// The same list currentPolicies gives, so the revision matches.
-	view, err := s.accessPoliciesView(r.Context(), policies)
+	view, err := s.accessPoliciesView(r.Context(), policies, revision)
 	if err != nil {
 		fail(w, r, 503, "persistence_failed")
 		return
@@ -290,13 +270,13 @@ func (s *Store) putAccessPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 	s.saving.Lock()
 	if body.Revision != "" {
-		current, err := s.currentPolicies(r.Context())
-		if err != nil {
+		_, current, err := s.control.AccessPoliciesWithRevision(r.Context())
+		if err != nil && !errors.Is(err, control.ErrStoredAccessPolicies) {
 			s.saving.Unlock()
 			fail(w, r, 503, "persistence_failed")
 			return
 		}
-		if policiesRevision(current.Policies) != body.Revision {
+		if current != body.Revision {
 			s.saving.Unlock()
 			fail(w, r, 409, "access_policies_changed")
 			return
@@ -309,6 +289,12 @@ func (s *Store) putAccessPolicies(w http.ResponseWriter, r *http.Request) {
 		if book, damaged, err = s.ipAddressBook(r.Context()); err == nil {
 			s.access.config.Store(compileAccess(saved, book, damaged))
 		}
+	}
+	var revision string
+	if err == nil {
+		// Read under the same lock, so it names what was just saved. If it
+		// can't be read, the console's next save just goes unchecked.
+		_, revision, _ = s.control.AccessPoliciesWithRevision(r.Context())
 	}
 	s.saving.Unlock()
 	if errors.Is(err, control.ErrInvalidAccessPolicies) {
@@ -355,7 +341,7 @@ func (s *Store) putAccessPolicies(w http.ResponseWriter, r *http.Request) {
 		policies = append(policies, logged{p.Name, p.Enabled, p.Action, p.Hosts, conditions, p.AllowEveryone, p.AllowedUsers, p.AllowedGroups, p.AllowAdmins})
 	}
 	s.audited(r, "security.access_policies", "security", "access_policies", map[string]any{"policies": policies})
-	view, err := s.accessPoliciesView(r.Context(), saved)
+	view, err := s.accessPoliciesView(r.Context(), saved, revision)
 	if err != nil {
 		fail(w, r, 503, "persistence_failed")
 		return

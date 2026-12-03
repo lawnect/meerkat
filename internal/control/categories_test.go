@@ -67,6 +67,9 @@ func TestNormalizeCategoryName(t *testing.T) {
 			t.Errorf("NormalizeCategoryName(%q) = %q, %v", raw, got, ok)
 		}
 	}
+	if got, ok := NormalizeCategoryName("e\u0301quipe \u2764\ufe0f"); !ok || got != "e\u0301quipe \u2764\ufe0f" {
+		t.Errorf("marks after a letter = %q, %v", got, ok)
+	}
 	if got, ok := NormalizeCategoryName("가\u3164나"); !ok || got != "가\u3164나" {
 		t.Errorf("a filler between visible letters = %q, %v", got, ok)
 	}
@@ -74,7 +77,7 @@ func TestNormalizeCategoryName(t *testing.T) {
 		t.Errorf("an emoji joined with U+200D = %q, %v", got, ok)
 	}
 	for _, raw := range []string{"", "   ", "tab\there", "line\nbreak", "bell\a", strings.Repeat("a", MaxCategoryNameLength+1), "bad\xffutf8",
-		"\u200b", "\ufeff\u200b", "a\u2028b", "a\u2029b", "work\u202e", "\u2066home\u2069", "a\u200fb", "\u2060", "\u3164", "\u3164\u3164", "\uffa0", "\u115f\u1160", "\u2800"} {
+		"\u200b", "\ufeff\u200b", "a\u2028b", "a\u2029b", "work\u202e", "\u2066home\u2069", "a\u200fb", "\u2060", "\u3164", "\u3164\u3164", "\uffa0", "\u115f\u1160", "\u2800", "\u0301", "\ufe0f", "\u0301\ufe0f"} {
 		if got, ok := NormalizeCategoryName(raw); ok {
 			t.Errorf("NormalizeCategoryName(%q) = %q, want refused", raw, got)
 		}

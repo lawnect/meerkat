@@ -36,8 +36,9 @@ type ConnectorCategory struct {
 // NormalizeCategoryName trims a name and rejects an empty one, one that is
 // too long, control characters, line and paragraph separators, and
 // direction overrides, which could make a segment read as another's name.
-// A name needs at least one visible character, so one made only of
-// zero-width characters can't show as a blank segment. Other format
+// A name needs at least one visible character, not a combining mark or
+// variation selector, so one made only of zero-width characters can't show
+// as a blank segment. Other format
 // characters stay allowed, for emoji joined with U+200D.
 func NormalizeCategoryName(raw string) (string, bool) {
 	name := strings.TrimSpace(raw)
@@ -49,7 +50,7 @@ func NormalizeCategoryName(raw string) (string, bool) {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) {
 			return "", false
 		}
-		if unicode.IsGraphic(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.Cf, r) && !blank(r) {
+		if unicode.IsGraphic(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.M, r) && !blank(r) {
 			visible = true
 		}
 	}

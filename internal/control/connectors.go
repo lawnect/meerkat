@@ -181,14 +181,7 @@ func (d *Database) UpdateConnector(ctx context.Context, id string, changes Conne
 	var applied AppliedConnectorChanges
 	var set []string
 	var args []any
-	if changes.DisplayName != nil {
-		name, ok := NormalizeDisplayName(*changes.DisplayName)
-		if !ok {
-			return AppliedConnectorChanges{}, ErrInvalidDisplayName
-		}
-		applied.DisplayName = &name
-		set, args = append(set, "display_name = ?"), append(args, name)
-	}
+	// The description is checked first, as before this was one write.
 	if changes.Description != nil {
 		description, ok := NormalizeDescription(*changes.Description)
 		if !ok {
@@ -196,6 +189,14 @@ func (d *Database) UpdateConnector(ctx context.Context, id string, changes Conne
 		}
 		applied.Description = &description
 		set, args = append(set, "description = ?"), append(args, description)
+	}
+	if changes.DisplayName != nil {
+		name, ok := NormalizeDisplayName(*changes.DisplayName)
+		if !ok {
+			return AppliedConnectorChanges{}, ErrInvalidDisplayName
+		}
+		applied.DisplayName = &name
+		set, args = append(set, "display_name = ?"), append(args, name)
 	}
 	if changes.CategoryID != nil {
 		category := *changes.CategoryID

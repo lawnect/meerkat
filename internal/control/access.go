@@ -396,9 +396,26 @@ func (d *Database) SetAccessProvider(ctx context.Context, provider AccessProvide
 // that no longer pass the checks come back as read, possibly none, with
 // ErrStoredAccessPolicies.
 func (d *Database) AccessPolicies(ctx context.Context) (AccessPolicies, error) {
+	policies, _, err := d.AccessPoliciesWithRevision(ctx)
+	return policies, err
+}
+
+// AccessPoliciesWithRevision also names the saved value, read with it: a
+// digest of what is stored, so it is the same on every read and changes
+// with every save, even when damaged policies read with new IDs each time.
+func (d *Database) AccessPoliciesWithRevision(ctx context.Context) (AccessPolicies, string, error) {
 	raw, err := getSetting(ctx, d.db, settingAccessPolicies)
-	if err != nil || raw == "" {
-		return AccessPolicies{Policies: []AccessPolicy{}}, err
+	if err != nil {
+		return AccessPolicies{Policies: []AccessPolicy{}}, "", err
+	}
+	sum := sha256.Sum256([]byte(raw))
+	policies, err := parseAccessPolicies(raw)
+	return policies, hex.EncodeToString(sum[:16]), err
+}
+
+func parseAccessPolicies(raw string) (AccessPolicies, error) {
+	if raw == "" {
+		return AccessPolicies{Policies: []AccessPolicy{}}, nil
 	}
 	// Saved policies always have a list, perhaps empty: null, {} and the
 	// like are damage, not "no policies".

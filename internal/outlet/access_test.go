@@ -1981,3 +1981,32 @@ func TestAccessPolicySaveRefusedWhenChangedSince(t *testing.T) {
 	view(request(h, "PUT", "/api/v1/security/access-policies", f.admin, map[string]any{"policies": []any{policy("second")}, "revision": saved.Revision}))
 	view(request(h, "PUT", "/api/v1/security/access-policies", f.admin, map[string]any{"policies": []any{policy("third")}}))
 }
+
+// Damaged policies read with new IDs each time; the revision names what is
+// stored, so the console can still save them back with it.
+func TestDamagedPoliciesSaveBackWithRevision(t *testing.T) {
+	f := newAccessFixture(t)
+	raw := `{"policies":[{"id":"bad id!","name":"One","enabled":true,"hosts":["app.example.com"],"all_paths":true,"allowed_users":["@corp.example.com"]},` +
+		`{"id":"same","name":"Two","enabled":false,"hosts":["other.example.com"],"all_paths":true,"allow_admins":true},` +
+		`{"id":"same","name":"Three","enabled":false,"hosts":["app.example.com"],"all_paths":true,"allow_admins":true}]}`
+	if _, err := f.db.SQL().ExecContext(context.Background(), "UPDATE outlet_settings SET value = ? WHERE key = 'access_policies'", raw); err != nil {
+		t.Fatal(err)
+	}
+	h := f.store.Handler()
+	load := func() accessPoliciesView {
+		t.Helper()
+		var view accessPoliciesView
+		if w := request(h, "GET", "/api/v1/security/access-policies", f.admin, nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || !view.Damaged {
+			t.Fatalf("GET: %d %s", w.Code, w.Body.String())
+		}
+		return view
+	}
+	first, second := load(), load()
+	if first.Revision != second.Revision {
+		t.Fatalf("revision changed between two reads of the same stored list: %s, %s", first.Revision, second.Revision)
+	}
+	w := request(h, "PUT", "/api/v1/security/access-policies", f.admin, map[string]any{"policies": second.Policies, "revision": second.Revision})
+	if w.Code != 200 {
+		t.Fatalf("saving back: %d %s", w.Code, w.Body.String())
+	}
+}

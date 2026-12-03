@@ -70,6 +70,7 @@
     group: (n: number) => `Address group ${n}`,
     orderSaved: 'Order saved',
     changedElsewhere: 'Policies were changed elsewhere. The current list is loaded; make your change again.',
+    policyGone: 'The policy you were editing was deleted elsewhere. The current list is loaded.',
     reorderElsewhere: 'This would also reorder it against a policy for other addresses. Change the order under All policies.',
     neverApplies: 'Never applies',
     neverAppliesTip: 'An earlier policy covers this one\'s addresses and every request its conditions match.',
@@ -173,6 +174,7 @@
     group: (n: number) => `주소 그룹 ${n}`,
     orderSaved: '순서가 저장되었습니다',
     changedElsewhere: '다른 곳에서 정책이 변경되어 최신 목록을 불러왔습니다. 다시 변경하십시오.',
+    policyGone: '편집하던 정책이 다른 곳에서 삭제되어 최신 목록을 불러왔습니다.',
     reorderElsewhere: '다른 주소에 적용되는 정책과의 순서도 바뀌므로 여기서는 옮길 수 없습니다. 전체 정책에서 순서를 변경하십시오.',
     neverApplies: '적용 안 됨',
     neverAppliesTip: '앞선 정책이 이 정책의 주소와 조건에 해당하는 모든 요청에 먼저 적용됩니다.',
@@ -395,15 +397,17 @@
   // 그런 요청을 모두 받는 정책이 없으면(예: 위에 "접속 IP 다음에 포함되지 않음 → 차단", 아래에 그 주소의 모든 요청을 받는 정책)
   // 그런 요청은 보호 없이 전달됩니다. 차단 정책은 일부만 막는 것이 의도일 수 있어 표시하지 않습니다.
   // 그런 요청이 보호 없이 전달되는 주소들입니다.
-  const unprotectedHosts = (list: AccessPolicy[], index: number): string[] => {
+  // hosts를 주면 정책의 주소 대신 그 주소(이 정책이 덮는 주소)들을 하나씩 봅니다.
+  const unprotectedHosts = (list: AccessPolicy[], index: number, hosts = list[index].hosts): string[] => {
     const policy = list[index];
     const rows = policy.conditions.filter((condition) => condition.field === 'client_ip' || condition.field === 'token');
     if (!policy.enabled || policy.action === 'block' || !rows.length) return [];
-    return policy.hosts.filter((host) => rows.some((row) => !list.some((other, at) => at !== index && takesFailures(other, host, policy, row))));
+    return hosts.filter((host) => rows.some((row) => !list.some((other, at) => at !== index && takesFailures(other, host, policy, row))));
   };
-  // 터널 화면(scope)에서는 이 터널의 주소에 해당하는 것만 봅니다. 다른 주소의 문제는 전체 정책에서 표시하고 해결합니다.
+  // 터널 화면(scope)에서는 이 정책이 덮는 이 터널의 주소를 하나씩 봅니다. 와일드카드 정책도 그 아래 다른 주소가 아니라 이 터널의
+  // 주소로 판단하고, 자동 해결도 그 주소에만 차단 정책을 둡니다. 다른 주소의 문제는 전체 정책에서 표시하고 해결합니다.
   const leftoverHosts = (list: AccessPolicy[], index: number): string[] =>
-    unprotectedHosts(list, index).filter((host) => !scope || scope.some((own) => hostCovers(host, own)));
+    scope ? unprotectedHosts(list, index, scope.filter((own) => list[index].hosts.some((host) => hostCovers(host, own)))) : unprotectedHosts(list, index);
   const unprotected = (list: AccessPolicy[], index: number): boolean => leftoverHosts(list, index).length > 0;
   // 정책 이름은 64자까지라, 덧붙인 이름이 넘치면 원래 이름을 줄입니다.
   const maxName = 64;
@@ -518,7 +522,14 @@
     try {
       adopt(await api<AccessPoliciesView>('/api/v1/security/access-policies', { method: 'PUT', body: JSON.stringify(revision ? { policies: next, revision } : { policies: next }) }));
     } catch (cause) {
-      if (errorMessage(cause) === 'access_policies_changed') adopt(await api<AccessPoliciesView>('/api/v1/security/access-policies'));
+      if (errorMessage(cause) === 'access_policies_changed') {
+        adopt(await api<AccessPoliciesView>('/api/v1/security/access-policies'));
+        // 편집하던 정책이 없어졌으면 대화상자를 닫습니다. 그대로 저장하면 새 정책으로 다시 생기기 때문입니다.
+        if (editingId && !policies?.some((policy) => policy.id === editingId)) {
+          confirmOpen = dialogOpen = false;
+          error = t().policyGone;
+        }
+      }
       throw cause;
     }
     onsaved?.();
@@ -633,10 +644,7 @@
   function rowError(row: ConditionRow): string {
     const operator = operatorOf(row);
     if (row.field === 'token' && operator === 'any') return '';
-    if (row.field === 'token') {
-      const live = tokens ? row.values.filter((id) => tokens.some((token) => token.id === id)) : row.values;
-      return live.length ? '' : t().needsToken;
-    }
+    if (row.field === 'token') return row.values.length ? '' : t().needsToken;
     if (!row.values.length) return row.field === 'client_ip' ? t().ipRequired : t().needsValue;
     if (row.field === 'path' && row.values.length > maxPathValues) return t().pathsTooMany;
     if (row.field === 'path') {
@@ -670,8 +678,9 @@
     }
     const conditions: AccessCondition[] = form.rows.map((row) => {
       const operator = operatorOf(row) as AccessCondition['operator'];
-      // 지워진 토큰은 빼고 보냅니다. 메서드는 서버처럼 accessMethods 순서로 둡니다.
-      const values = row.field === 'token' ? (operator === 'any' ? [] : tokens ? row.values.filter((id) => tokens.some((token) => token.id === id)) : [...row.values])
+      // 토큰은 이 화면의 목록에 없는 것도 그대로 보냅니다. 정책이 쓰는 토큰은 서버가 삭제를 거절하므로, 목록에 없으면 이 목록을
+      // 불러온 뒤 다른 곳에서 만들어 추가한 토큰입니다. 메서드는 서버처럼 accessMethods 순서로 둡니다.
+      const values = row.field === 'token' ? (operator === 'any' ? [] : [...row.values])
         : row.field === 'method' ? accessMethods.filter((method) => row.values.includes(method))
         : row.values.map((value) => value.trim()).filter(Boolean);
       return { field: row.field, operator, not: negated(row), values };
