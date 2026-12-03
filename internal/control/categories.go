@@ -34,23 +34,45 @@ type ConnectorCategory struct {
 }
 
 // NormalizeCategoryName trims a name and rejects an empty one, one that is
-// too long, and control characters.
+// too long, control characters, line and paragraph separators, and
+// direction overrides, which could make a segment read as another's name.
+// A name needs at least one visible character, so one made only of
+// zero-width characters can't show as a blank segment. Other format
+// characters stay allowed, for emoji joined with U+200D.
 func NormalizeCategoryName(raw string) (string, bool) {
 	name := strings.TrimSpace(raw)
 	if !utf8.ValidString(name) || name == "" || utf8.RuneCountInString(name) > MaxCategoryNameLength {
 		return "", false
 	}
+	visible := false
 	for _, r := range name {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) {
 			return "", false
 		}
+		if unicode.IsGraphic(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.Cf, r) && !blank(r) {
+			visible = true
+		}
 	}
-	return name, true
+	return name, visible
 }
+
+// blank reports letters and symbols that draw nothing: the Hangul fillers
+// and the empty Braille pattern.
+func blank(r rune) bool {
+	switch r {
+	case 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800:
+		return true
+	}
+	return false
+}
+
+// categoryKey is what makes two names the same: equal after folding to lower
+// case, in every script.
+func categoryKey(name string) string { return strings.ToLower(name) }
 
 // ListConnectorCategories returns every category by name.
 func (d *Database) ListConnectorCategories(ctx context.Context) ([]ConnectorCategory, error) {
-	rows, err := d.db.QueryContext(ctx, "SELECT id, name, created_at FROM connector_categories ORDER BY name COLLATE NOCASE, id")
+	rows, err := d.db.QueryContext(ctx, "SELECT id, name, created_at FROM connector_categories ORDER BY name_key, id")
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +116,7 @@ func (d *Database) CreateConnectorCategory(ctx context.Context, raw string) (Con
 	if count >= MaxCategories {
 		return ConnectorCategory{}, ErrTooManyCategories
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO connector_categories(id, name, created_at) VALUES (?, ?, ?)", c.ID, c.Name, c.CreatedAt.Format(time.RFC3339Nano))
+	_, err = tx.ExecContext(ctx, "INSERT INTO connector_categories(id, name, name_key, created_at) VALUES (?, ?, ?, ?)", c.ID, c.Name, categoryKey(c.Name), c.CreatedAt.Format(time.RFC3339Nano))
 	if isDuplicate(err) {
 		return ConnectorCategory{}, ErrCategoryExists
 	}
@@ -119,7 +141,7 @@ func (d *Database) RenameConnectorCategory(ctx context.Context, id, raw string) 
 		return ConnectorCategory{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, "UPDATE connector_categories SET name = ? WHERE id = ?", name, id)
+	result, err := tx.ExecContext(ctx, "UPDATE connector_categories SET name = ?, name_key = ? WHERE id = ?", name, categoryKey(name), id)
 	if isDuplicate(err) {
 		return ConnectorCategory{}, ErrCategoryExists
 	}
@@ -170,26 +192,8 @@ func (d *Database) DeleteConnectorCategory(ctx context.Context, id string) (Conn
 // SetConnectorCategory files a Connector under a category, or under none
 // when categoryID is empty.
 func (d *Database) SetConnectorCategory(ctx context.Context, connectorID, categoryID string) error {
-	return d.changeRouting(ctx, func(tx *sql.Tx) error {
-		if categoryID != "" {
-			if err := requireCategory(ctx, tx, categoryID); err != nil {
-				return err
-			}
-		}
-		result, err := tx.ExecContext(ctx, "UPDATE connectors SET category_id = ? WHERE id = ? AND revoked_at IS NULL", nullable(categoryID), connectorID)
-		if constraintFailed(err, sqliteForeignKey) {
-			return ErrCategoryNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if affected, err := result.RowsAffected(); err != nil {
-			return err
-		} else if affected == 0 {
-			return ErrConnectorNotFound
-		}
-		return nil
-	})
+	_, err := d.UpdateConnector(ctx, connectorID, ConnectorChanges{CategoryID: &categoryID})
+	return err
 }
 
 func loadCategory(ctx context.Context, tx *sql.Tx, id string) (ConnectorCategory, error) {
@@ -207,8 +211,7 @@ func loadCategory(ctx context.Context, tx *sql.Tx, id string) (ConnectorCategory
 }
 
 // requireCategory refuses an id no category has. Callers also map a
-// foreign-key failure to the same error, for a category deleted between this
-// check and their write.
+// foreign-key failure to the same error, as a second guard.
 func requireCategory(ctx context.Context, tx *sql.Tx, id string) error {
 	var exists int
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM connector_categories WHERE id = ?)", id).Scan(&exists); err != nil {

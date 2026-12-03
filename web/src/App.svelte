@@ -139,8 +139,15 @@
     if (nextView === 'connectors') await refresh();
   }
 
+  // 목록에서 상세를 열면 목록의 query(카테고리, 검색, 페이지)를 기억해 두었다가, 상단 경로로 돌아갈 때 되살립니다.
+  // 다른 화면에서 열었으면 비웁니다.
+  let connectorListSearch = '';
+  let domainListSearch = '';
+  const fromList = (page: PageKey): string => (view === page && window.location.pathname === pageHref(page) ? window.location.search : '');
+
   // search는 '?tab=usage'처럼 상세 화면을 특정 탭으로 열 때만 넘깁니다.
   function openConnectorDetail(id: string, search = ''): void {
+    connectorListSearch = fromList('connectors');
     window.history.pushState(null, '', `${connectorDetailPath(id)}${search}`);
     syncUrlState();
     view = 'connectors';
@@ -148,6 +155,7 @@
   }
 
   function openDomainDetail(domain: string): void {
+    domainListSearch = fromList('domains');
     window.history.pushState(null, '', domainDetailPath(domain));
     syncUrlState();
     view = 'domains';
@@ -155,14 +163,14 @@
   }
 
   function closeDomainDetail(): void {
-    window.history.pushState(null, '', pageHref('domains'));
+    window.history.pushState(null, '', `${pageHref('domains')}${domainListSearch}`);
     syncUrlState();
     view = 'domains';
     domainDetail = null;
   }
 
   function closeConnectorDetail(): void {
-    window.history.pushState(null, '', pageHref('connectors'));
+    window.history.pushState(null, '', `${pageHref('connectors')}${connectorListSearch}`);
     syncUrlState();
     view = 'connectors';
     connectorDetailId = null;

@@ -1732,58 +1732,23 @@ func (s *Store) updateConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	// Whatever would be refused is refused before anything changes, so a
-	// request takes effect whole or not at all.
-	if req.Description != nil {
-		if _, ok := control.NormalizeDescription(*req.Description); !ok {
-			fail(w, r, 400, "invalid_description")
-			return
-		}
-	}
-	if req.DisplayName != nil {
-		if _, ok := control.NormalizeDisplayName(*req.DisplayName); !ok {
-			fail(w, r, 400, "invalid_display_name")
-			return
-		}
-	}
-	var categoryName string
-	if req.CategoryID != nil && *req.CategoryID != "" {
-		category, found, err := s.category(r.Context(), *req.CategoryID)
-		if err != nil {
-			fail(w, r, 503, "persistence_failed")
-			return
-		}
-		if !found {
-			fail(w, r, 404, "category_not_found")
-			return
-		}
-		categoryName = category.Name
+	// One write: the fields change together or not at all.
+	applied, err := s.control.UpdateConnector(r.Context(), id, control.ConnectorChanges{DisplayName: req.DisplayName, Description: req.Description, CategoryID: req.CategoryID})
+	if !s.connectorUpdateOK(w, r, err) {
+		return
 	}
 	result := map[string]string{"id": id}
-	// The category goes first: it is the one write that can still fail for
-	// a reason checked above, if the category is deleted in the meantime.
-	if req.CategoryID != nil {
-		if !s.connectorUpdateOK(w, r, s.control.SetConnectorCategory(r.Context(), id, *req.CategoryID)) {
-			return
-		}
-		s.audited(r, "connector.categorize", "connector", id, map[string]any{"category_id": *req.CategoryID, "category": categoryName})
-		result["category_id"] = *req.CategoryID
+	if applied.CategoryID != nil {
+		s.audited(r, "connector.categorize", "connector", id, map[string]any{"category_id": *applied.CategoryID, "category": applied.CategoryName})
+		result["category_id"] = *applied.CategoryID
 	}
-	if req.DisplayName != nil {
-		name, err := s.control.SetConnectorDisplayName(r.Context(), id, *req.DisplayName)
-		if !s.connectorUpdateOK(w, r, err) {
-			return
-		}
-		s.audited(r, "connector.rename", "connector", id, map[string]any{"display_name": name})
-		result["display_name"] = name
+	if applied.DisplayName != nil {
+		s.audited(r, "connector.rename", "connector", id, map[string]any{"display_name": *applied.DisplayName})
+		result["display_name"] = *applied.DisplayName
 	}
-	if req.Description != nil {
-		description, err := s.control.SetConnectorDescription(r.Context(), id, *req.Description)
-		if !s.connectorUpdateOK(w, r, err) {
-			return
-		}
+	if applied.Description != nil {
 		s.audited(r, "connector.describe", "connector", id, nil)
-		result["description"] = description
+		result["description"] = *applied.Description
 	}
 	reply(w, 200, result)
 }

@@ -1,7 +1,6 @@
 package outlet
 
 import (
-	"context"
 	"errors"
 	"net/http"
 
@@ -10,20 +9,6 @@ import (
 
 type categoryRequest struct {
 	Name string `json:"name"`
-}
-
-// category finds a category by id.
-func (s *Store) category(ctx context.Context, id string) (control.ConnectorCategory, bool, error) {
-	categories, err := s.control.ListConnectorCategories(ctx)
-	if err != nil {
-		return control.ConnectorCategory{}, false, err
-	}
-	for _, c := range categories {
-		if c.ID == id {
-			return c, true, nil
-		}
-	}
-	return control.ConnectorCategory{}, false, nil
 }
 
 func (s *Store) categoryOK(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -61,7 +46,7 @@ func (s *Store) createCategory(w http.ResponseWriter, r *http.Request) {
 	if !s.categoryOK(w, r, err) {
 		return
 	}
-	s.audited(r, "connector_category.create", "connector_category", category.ID, map[string]any{"name": category.Name})
+	s.audited(r, "connector.category_create", "connector_category", category.ID, map[string]any{"name": category.Name})
 	reply(w, 201, category)
 }
 
@@ -81,7 +66,7 @@ func (s *Store) renameCategory(w http.ResponseWriter, r *http.Request) {
 	if !s.categoryOK(w, r, err) {
 		return
 	}
-	s.audited(r, "connector_category.rename", "connector_category", category.ID, map[string]any{"name": category.Name})
+	s.audited(r, "connector.category_rename", "connector_category", category.ID, map[string]any{"name": category.Name})
 	reply(w, 200, category)
 }
 
@@ -98,6 +83,6 @@ func (s *Store) deleteCategory(w http.ResponseWriter, r *http.Request) {
 	if !s.categoryOK(w, r, err) {
 		return
 	}
-	s.audited(r, "connector_category.delete", "connector_category", category.ID, map[string]any{"name": category.Name})
+	s.audited(r, "connector.category_delete", "connector_category", category.ID, map[string]any{"name": category.Name})
 	reply(w, 200, map[string]string{"id": category.ID})
 }

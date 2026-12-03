@@ -52,7 +52,8 @@
     invalidName: 'Enter a name of up to 32 characters.',
     nameTaken: 'A category with this name already exists.',
     tooMany: 'You can create up to 50 categories.',
-    notFound: 'The category or a tunnel no longer exists. Reload the page and try again.',
+    categoryGone: 'This category was deleted elsewhere.',
+    tunnelGone: 'A tunnel was deleted elsewhere. The list has been reloaded; save again.',
     failed: (code: string) => `Couldn't save: ${code}`,
   }, {
     aria: '카테고리',
@@ -77,12 +78,13 @@
     invalidName: '이름은 32자 이내로 입력하십시오.',
     nameTaken: '같은 이름의 카테고리가 이미 있습니다.',
     tooMany: '카테고리는 최대 50개까지 만들 수 있습니다.',
-    notFound: '카테고리 또는 터널이 이미 삭제되었습니다. 페이지를 새로고침한 후 다시 시도하십시오.',
+    categoryGone: '카테고리가 이미 삭제되었습니다.',
+    tunnelGone: '삭제된 터널이 있습니다. 목록을 다시 불러왔으니 다시 저장하십시오.',
     failed: (code: string) => `저장 중 오류가 발생했습니다: ${code}`,
   });
   const maxCategories = 50;
   const describe = (code: string): string =>
-    ({ invalid_category_name: t().invalidName, category_name_taken: t().nameTaken, too_many_categories: t().tooMany, category_not_found: t().notFound, connector_not_found: t().notFound } as Record<string, string>)[code] ?? t().failed(code);
+    ({ invalid_category_name: t().invalidName, category_name_taken: t().nameTaken, too_many_categories: t().tooMany, category_not_found: t().categoryGone, connector_not_found: t().tunnelGone } as Record<string, string>)[code] ?? t().failed(code);
 
   // 카테고리는 이름순(화면 언어의 정렬)으로 보여 줍니다.
   const sorted = $derived([...categories].sort((a, b) => a.name.localeCompare(b.name, intlLocale())));
@@ -101,11 +103,16 @@
   // 다시 저장해도 카테고리를 또 만들지 않습니다.
   let open = $state(false);
   let editingId = $state('');
+  // 이 대화상자에서 만든 카테고리인지. 터널을 옮기다 실패해 다시 저장해도 성공하면 그 카테고리를 고릅니다.
+  let createdHere = false;
   let savedName = $state('');
   let name = $state('');
   let members = $state<string[]>([]);
   // 열 때 이미 이 카테고리에 있던 터널. 목록 맨 위에 두고, 체크를 바꿔도 순서는 그대로 둡니다.
   let initial = $state<string[]>([]);
+  // 저장으로 옮긴 결과까지 반영한 소속. 목록은 10초마다 새로 오므로, 그 사이 다른 곳에서 바뀐 터널을 사용자가 건드리지
+  // 않았는데 되돌리지 않도록 살아 있는 목록이 아니라 이것과 비교합니다.
+  let baseline: string[] = [];
   let query = $state('');
   let error = $state('');
   let busy = $state(false);
@@ -118,10 +125,12 @@
 
   async function openDialog(category?: ConnectorCategory): Promise<void> {
     editingId = category?.id ?? '';
+    createdHere = false;
     savedName = category?.name ?? '';
     name = category?.name ?? '';
     members = category ? connectors.filter((connector) => connector.category_id === category.id).map((connector) => connector.id) : [];
     initial = [...members];
+    baseline = [...members];
     query = '';
     error = '';
     open = true;
@@ -134,24 +143,29 @@
     if (busy) return;
     busy = true;
     error = '';
-    const wasNew = !editingId;
     try {
       if (!editingId) {
         const created = await api<ConnectorCategory>('/api/v1/connector-categories', { method: 'POST', body: JSON.stringify({ name: name.trim() }) });
         editingId = created.id;
+        createdHere = true;
         savedName = created.name;
       } else if (name.trim() !== savedName) {
         const renamed = await api<ConnectorCategory>(`/api/v1/connector-categories/${encodeURIComponent(editingId)}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) });
         savedName = renamed.name;
       }
-      // 체크가 바뀐 터널만 옮깁니다. 체크를 푼 터널은 미분류가 됩니다.
+      // 체크를 바꾼 터널만 옮깁니다. 체크를 푼 터널은 아직 이 카테고리에 있을 때만 미분류로 돌립니다.
+      // 하나씩 옮기므로 중간에 실패하면 옮긴 것까지 baseline에 남아, 다시 저장할 때 나머지만 보냅니다.
       const id = editingId;
-      for (const connector of connectors.filter((entry) => members.includes(entry.id) !== (entry.category_id === id))) {
-        await api(`/api/v1/connectors/${encodeURIComponent(connector.id)}`, { method: 'PATCH', body: JSON.stringify({ category_id: members.includes(connector.id) ? id : '' }) });
+      for (const connector of connectors.filter((entry) => members.includes(entry.id) !== baseline.includes(entry.id))) {
+        const join = members.includes(connector.id);
+        if (join || connector.category_id === id) {
+          await api(`/api/v1/connectors/${encodeURIComponent(connector.id)}`, { method: 'PATCH', body: JSON.stringify({ category_id: join ? id : '' }) });
+        }
+        baseline = join ? [...baseline, connector.id] : baseline.filter((entry) => entry !== connector.id);
       }
       await onChanged();
       open = false;
-      if (wasNew) onSelect(id);
+      if (createdHere) onSelect(id);
       toast.success(t().saved);
     } catch (cause) {
       error = describe(errorMessage(cause));
@@ -186,7 +200,7 @@
 <div class="flex min-w-0 items-center gap-2">
   <!-- 카테고리가 많으면 줄을 넘기지 않고 가로로 스크롤합니다. -->
   <div class="min-w-0 overflow-x-auto">
-    <ToggleGroup.Root type="single" variant="outline" class="w-max" aria-label={t().aria} value={value || 'all'} onValueChange={(next) => { if (next) onSelect(next === 'all' ? '' : next); }}>
+    <ToggleGroup.Root type="single" variant="outline" class="w-max" aria-label={t().aria} bind:value={() => value || 'all', (next) => { if (next) onSelect(next === 'all' ? '' : next); }}>
       {@render segment('all', t().all, connectors.length, false)}
       {#each sorted as category (category.id)}
         {@render segment(category.id, category.name, counts.get(category.id) ?? 0, true)}
@@ -221,7 +235,7 @@
           <Field.Legend variant="label">{t().tunnels}</Field.Legend>
           <Field.Description>{t().tunnelsHint}</Field.Description>
           {#if connectors.length > 8}
-            <Input type="search" bind:value={query} placeholder={t().search} aria-label={t().search} autocomplete="off" />
+            <Input type="search" bind:value={query} onkeydown={(event) => { if (event.key === 'Enter') event.preventDefault(); }} placeholder={t().search} aria-label={t().search} autocomplete="off" />
           {/if}
           <div class="grid max-h-72 overflow-y-auto border" role="group" aria-label={t().tunnels}>
             {#each shown as connector (connector.id)}

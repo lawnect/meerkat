@@ -341,9 +341,12 @@ CREATE TABLE usage_total_minutely (
 `}, {version: 18, apply: upgradeHoneypotConditions}, {version: 19, sql: `
 -- Folders for tunnels in the console, one level deep. A tunnel is in at most
 -- one; deleting a folder leaves its tunnels in none.
+-- name_key is the name folded to lower case in Go: COLLATE NOCASE folds
+-- only ASCII, and names must not differ only in case in any script.
 CREATE TABLE connector_categories (
   id TEXT PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL
 );
 ALTER TABLE connectors ADD COLUMN category_id TEXT REFERENCES connector_categories(id) ON DELETE SET NULL;

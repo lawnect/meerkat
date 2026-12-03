@@ -1867,19 +1867,17 @@ export async function mockApi(url: string, options: RequestInit = {}): Promise<u
   if (parts.length === 4 && parts[2] === 'connectors' && method === 'PATCH') {
     const connector = state.connectors.find((item) => item.id === parts[3]);
     if (!connector) fail('connector_not_found');
+    // 서버처럼 거절할 것은 모두 먼저 보고, 바꾼 필드만 돌려줍니다.
+    const displayName = input.display_name?.trim();
+    const description = input.description?.trim();
+    if (displayName !== undefined && [...displayName].length > 64) fail('invalid_display_name');
+    if (description !== undefined && description.length > 500) fail('invalid_description');
     if (input.category_id && !state.categories.some((category) => category.id === input.category_id)) fail('category_not_found');
-    if (input.category_id !== undefined) connector.category_id = input.category_id;
-    if (input.display_name !== undefined) {
-      const displayName = input.display_name.trim();
-      if ([...displayName].length > 64) fail('invalid_display_name');
-      connector.display_name = displayName;
-    }
-    if (input.description !== undefined) {
-      const description = input.description.trim();
-      if (description.length > 500) fail('invalid_description');
-      connector.description = description;
-    }
-    return { id: connector.id, display_name: connector.display_name ?? '', description: connector.description ?? '', category_id: connector.category_id ?? '' };
+    const result: Record<string, string> = { id: connector.id };
+    if (input.category_id !== undefined) result.category_id = connector.category_id = input.category_id;
+    if (displayName !== undefined) result.display_name = connector.display_name = displayName;
+    if (description !== undefined) result.description = connector.description = description;
+    return result;
   }
   if (parts.length === 4 && parts[2] === 'connectors' && method === 'DELETE') {
     const connectorIndex = state.connectors.findIndex((connector) => connector.id === parts[3]);

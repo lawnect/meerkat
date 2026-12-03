@@ -159,6 +159,80 @@ func (d *Database) SetConnectorDescription(ctx context.Context, id, raw string) 
 	return description, nil
 }
 
+// ConnectorChanges names the dashboard fields one request changes; nil ones
+// stay as they are. None of them is sent to the Connector itself.
+type ConnectorChanges struct {
+	DisplayName *string
+	Description *string
+	// CategoryID files the Connector under a category; "" takes it out.
+	CategoryID *string
+}
+
+// AppliedConnectorChanges is what UpdateConnector stored: the normalized
+// values, and the name of the category, for the audit log.
+type AppliedConnectorChanges struct {
+	ConnectorChanges
+	CategoryName string
+}
+
+// UpdateConnector applies every change in one statement, so they take effect
+// together or not at all, even when the write itself fails.
+func (d *Database) UpdateConnector(ctx context.Context, id string, changes ConnectorChanges) (AppliedConnectorChanges, error) {
+	var applied AppliedConnectorChanges
+	var set []string
+	var args []any
+	if changes.DisplayName != nil {
+		name, ok := NormalizeDisplayName(*changes.DisplayName)
+		if !ok {
+			return AppliedConnectorChanges{}, ErrInvalidDisplayName
+		}
+		applied.DisplayName = &name
+		set, args = append(set, "display_name = ?"), append(args, name)
+	}
+	if changes.Description != nil {
+		description, ok := NormalizeDescription(*changes.Description)
+		if !ok {
+			return AppliedConnectorChanges{}, ErrInvalidDescription
+		}
+		applied.Description = &description
+		set, args = append(set, "description = ?"), append(args, description)
+	}
+	if changes.CategoryID != nil {
+		category := *changes.CategoryID
+		applied.CategoryID = &category
+		set, args = append(set, "category_id = ?"), append(args, nullable(category))
+	}
+	if len(set) == 0 {
+		return applied, nil
+	}
+	err := d.changeRouting(ctx, func(tx *sql.Tx) error {
+		if applied.CategoryID != nil && *applied.CategoryID != "" {
+			category, err := loadCategory(ctx, tx, *applied.CategoryID)
+			if err != nil {
+				return err
+			}
+			applied.CategoryName = category.Name
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE connectors SET "+strings.Join(set, ", ")+" WHERE id = ? AND revoked_at IS NULL", append(args, id)...)
+		if constraintFailed(err, sqliteForeignKey) {
+			return ErrCategoryNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if affected, err := result.RowsAffected(); err != nil {
+			return err
+		} else if affected == 0 {
+			return ErrConnectorNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return AppliedConnectorChanges{}, err
+	}
+	return applied, nil
+}
+
 func (d *Database) ConnectorExists(ctx context.Context, id string) (bool, error) {
 	var exists int
 	err := d.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM connectors WHERE id = ? AND revoked_at IS NULL)", id).Scan(&exists)

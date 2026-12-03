@@ -1,9 +1,11 @@
 package outlet
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -103,7 +105,7 @@ func TestConnectorCategoryAPI(t *testing.T) {
 	call("DELETE", "/api/v1/connector-categories/"+office.ID, nil, 404, "category_not_found")
 
 	log := a.auditLog(t)
-	if got := actions(log); !slices.Equal(got, []string{"connector_category.create", "connector_category.create", "connector_category.rename", "connector_category.delete"}) {
+	if got := actions(log); !slices.Equal(got, []string{"connector.category_create", "connector.category_create", "connector.category_rename", "connector.category_delete"}) {
 		t.Fatalf("actions = %v", got)
 	}
 	for i, want := range []struct{ id, detail string }{
@@ -254,6 +256,42 @@ func TestConnectorCategoriesInConnectorAPI(t *testing.T) {
 		}
 		if e.Action == "connector.create" && e.ResourceID == plain.ID && string(e.Detail) != `{"name":"edge-b"}` {
 			t.Fatalf("create detail = %s", e.Detail)
+		}
+	}
+}
+
+// A write that fails partway leaves every field as it was, not only a
+// request that is refused before writing.
+func TestConnectorUpdateIsOneWrite(t *testing.T) {
+	a := newAlertFixture(t)
+	h := a.store.Handler()
+	w := request(h, "POST", "/api/v1/connector-categories", a.admin, map[string]any{"name": "Work"})
+	var work control.ConnectorCategory
+	if err := json.Unmarshal(w.Body.Bytes(), &work); err != nil || w.Code != 201 {
+		t.Fatalf("category: %d %s", w.Code, w.Body.String())
+	}
+	w = request(h, "POST", "/api/v1/connectors", a.admin, map[string]any{"name": "edge-a"})
+	var created control.Connector
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || w.Code != 201 {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	before := a.listedConnector(t, created.ID)
+	raw, err := sql.Open("sqlite", filepath.Join(a.dir, "tunnel-control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER fail_description BEFORE UPDATE OF description ON connectors BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`); err != nil {
+		t.Fatal(err)
+	}
+	w = request(h, "PATCH", "/api/v1/connectors/"+created.ID, a.admin, map[string]any{"category_id": work.ID, "display_name": "Named", "description": "note"})
+	refusedWith(t, w, 503, "persistence_failed")
+	if after := a.listedConnector(t, created.ID); after != before {
+		t.Fatalf("a failed write changed the connector:\n before %+v\n after  %+v", before, after)
+	}
+	for _, e := range a.auditLog(t) {
+		if e.Action == "connector.categorize" || e.Action == "connector.rename" || e.Action == "connector.describe" {
+			t.Fatalf("audited %s for a change that failed", e.Action)
 		}
 	}
 }

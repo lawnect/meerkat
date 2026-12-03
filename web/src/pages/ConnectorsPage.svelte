@@ -736,6 +736,11 @@
   async function saveCategory(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (!selected || categoryBusy) return;
+    // 바꾸지 않았으면 감사 기록을 남기지 않도록 보내지 않습니다.
+    if (categoryInput === (selectedCategory?.id ?? '')) {
+      categoryOpen = false;
+      return;
+    }
     categoryBusy = true;
     categoryError = '';
     try {
