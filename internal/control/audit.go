@@ -91,6 +91,18 @@ func (d *Database) AppendAudits(ctx context.Context, entries []AuditEntry) error
 		return err
 	}
 	defer tx.Rollback()
+	if err := insertAudits(ctx, tx, entries); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// insertAudits writes entries in tx, so a change and its entries commit
+// together. An entry whose ID is already stored is skipped.
+func insertAudits(ctx context.Context, tx *sql.Tx, entries []AuditEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
 	insert, err := tx.PrepareContext(ctx, `INSERT INTO audit_events(id, actor_id, actor_email, action, resource_type, resource_id, source, ip, user_agent, detail, created_at)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM audit_events WHERE id = ?)`)
 	if err != nil {
@@ -119,7 +131,7 @@ func (d *Database) AppendAudits(ctx context.Context, entries []AuditEntry) error
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // likePattern escapes LIKE wildcards so user text matches literally.

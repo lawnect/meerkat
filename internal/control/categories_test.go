@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -178,7 +179,8 @@ func TestCategoryNamesThatReadTheSame(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"한글 팀", norm.NFD.String("한글 팀")}, {norm.NFD.String("Équipe"), "équipe"}, {"Dev", "Ｄｅｖ"}, {"Straße", "STRASSE"},
 		{"Ops", "Ops\u200b"}, {"Ops", "O\u00adps"}, {"Dev Ops", "Dev  Ops"}, {"Dev Ops", "Dev\u00a0Ops"}, {"Dev Ops", "Dev\u3000Ops"},
-		{"\u2764 Team", "\u2764\ufe0f Team"}, {"가나", "가\u3164나"}, {"①팀", "1팀"},
+		{"\u2764 Team", "\u2764\ufe0f Team"}, {"가나", "가\u3164나"}, {"Ops", "Ops\u2800"}, {"Ops", "Ops\ufff9"}, {"Ops", "Ops\U000E0041"},
+		{"ᏣᎳᎩ", strings.ToLower("ᏣᎳᎩ")}, {"テスト", "ﾃｽﾄ"}, {"ㄱ팀", "\uffa1팀"},
 	} {
 		first, err := db.CreateConnectorCategory(ctx, pair[0])
 		if err != nil {
@@ -194,7 +196,9 @@ func TestCategoryNamesThatReadTheSame(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, pair := range [][2]string{{"한글", "한굴"}, {"1팀", "2팀"}, {"Ops", "Ops 2"}, {"Dev", "De v"}} {
+	// Nor are names that read differently, which NFKC would join.
+	england, scotland := "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F", "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F"
+	for _, pair := range [][2]string{{"한글", "한굴"}, {"1팀", "2팀"}, {"Ops", "Ops 2"}, {"Dev", "De v"}, {"ㄱㅏ", "가"}, {"①번", "1번"}, {england, scotland}} {
 		for _, name := range pair {
 			if _, err := db.CreateConnectorCategory(ctx, name); err != nil {
 				t.Fatalf("%q: %v", name, err)
@@ -210,18 +214,20 @@ func TestCategoryNamesThatReadTheSame(t *testing.T) {
 	}
 }
 
-// Names 0.10.0 saved as typed and keyed by strings.ToLower, also again
-// after a rollback, are brought to NFC and today's keys when the database
-// opens. One whose new key another category holds keeps its old name and
-// key, and tunnels keep their categories.
-func TestOpenNormalizesSavedCategoryNames(t *testing.T) {
+// Categories an older release saved as typed and keyed by strings.ToLower
+// (0.10.0, also again after a rollback) are brought to NFC and today's
+// keys. Of names that now read the same, the one already stored that way
+// keeps it, else the oldest, and the others get a number, written to the
+// audit log. A failed run changes nothing, and a settled database is only
+// read. Tunnels keep their categories.
+func TestNormalizeCategoryNames(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "control.db")
-	db, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
+	db := openRouting(t)
+	nukta := strings.Repeat("क़", MaxCategoryNameLength) // composing doubles its length
+	saved := [][2]string{
+		{"a", norm.NFD.String("한글")}, {"b", "Dev"}, {"c", "Ｄｅｖ"}, {"d", "Straße"}, {"e", "Plain"}, {"f", "한글"},
+		{"g", "Ｉ"}, {"h", "İ"}, {"x", nukta}, {"y", strings.Repeat("Ｚ", MaxCategoryNameLength)}, {"z", strings.Repeat("Z", MaxCategoryNameLength)},
 	}
-	saved := [][2]string{{"a", norm.NFD.String("한글")}, {"b", "Dev"}, {"c", "Ｄｅｖ"}, {"d", "Straße"}, {"e", "Plain"}}
 	base := time.Now().UTC()
 	for i, row := range saved {
 		_, err := db.db.ExecContext(ctx, "INSERT INTO connector_categories(id, name, name_key, created_at) VALUES (?, ?, ?, ?)", row[0], row[1], strings.ToLower(row[1]), base.Add(time.Duration(i)*time.Second).Format(time.RFC3339Nano))
@@ -232,8 +238,6 @@ func TestOpenNormalizesSavedCategoryNames(t *testing.T) {
 	if _, err := db.db.ExecContext(ctx, `INSERT INTO connectors(id, name, status, created_at, category_id) VALUES ('c1', 'edge-a', 'draft', ?, 'a')`, base.Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
-	db.Close()
-
 	stored := func() map[string][2]string {
 		t.Helper()
 		rows, err := db.db.QueryContext(ctx, "SELECT id, name, name_key FROM connector_categories")
@@ -251,29 +255,75 @@ func TestOpenNormalizesSavedCategoryNames(t *testing.T) {
 		}
 		return got
 	}
-	want := map[string][2]string{
-		"a": {"한글", "한글"},
-		"b": {"Dev", "dev"},
-		"c": {"Ｄｅｖ", "ｄｅｖ"}, // dev is b's
-		"d": {"Straße", "strasse"},
-		"e": {"Plain", "plain"},
-	}
-	for range 2 {
-		if db, err = Open(ctx, path); err != nil {
+	audits := func() []AuditEvent {
+		t.Helper()
+		events, _, err := db.Audit(ctx, AuditFilter{Limit: 50, Action: "connector.category"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got := stored(); fmt.Sprint(got) != fmt.Sprint(want) {
-			db.Close()
-			t.Fatalf("stored = %q, want %q", got, want)
-		}
-		db.Close()
+		return events
 	}
-	db, err = Open(ctx, path)
+	before := stored()
+	readOnly := func() func() {
+		if _, err := db.db.ExecContext(ctx, "CREATE TRIGGER read_only BEFORE UPDATE ON connector_categories BEGIN SELECT RAISE(ABORT, 'read only'); END"); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if _, err := db.db.ExecContext(ctx, "DROP TRIGGER read_only"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	done := readOnly()
+	if renamed, err := db.NormalizeCategoryNames(ctx, base); err == nil {
+		t.Fatalf("with writes refused = %+v, nil", renamed)
+	}
+	done()
+	if got := stored(); fmt.Sprint(got) != fmt.Sprint(before) || len(audits()) != 0 {
+		t.Fatalf("a failed run changed %q, %d audit entries", got, len(audits()))
+	}
+
+	renamed, err := db.NormalizeCategoryNames(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	for _, name := range []string{"한글", "STRASSE"} {
+	want := map[string][2]string{
+		"a": {"한글 (2)", "한글 (2)"}, // f was stored right
+		"b": {"Dev", "dev"},
+		"c": {"Ｄｅｖ (2)", "dev (2)"},
+		"d": {"Straße", "strasse"},
+		"e": {"Plain", "plain"},
+		"f": {"한글", "한글"},
+		"g": {"Ｉ", "i"}, // h gave it up in the same run
+		"h": {"İ", "i̇"},
+		"x": {nukta, strings.Repeat("क़", MaxCategoryNameLength)},
+		"y": {strings.Repeat("Ｚ", MaxCategoryNameLength-4) + " (2)", strings.Repeat("z", MaxCategoryNameLength-4) + " (2)"},
+		"z": {strings.Repeat("Z", MaxCategoryNameLength), strings.Repeat("z", MaxCategoryNameLength)},
+	}
+	if got := stored(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("stored = %q\nwant %q", got, want)
+	}
+	if fmt.Sprint(renamed) != fmt.Sprint([]CategoryRename{{"a", saved[0][1], "한글 (2)"}, {"c", "Ｄｅｖ", "Ｄｅｖ (2)"}, {"y", saved[9][1], want["y"][0]}}) {
+		t.Fatalf("renamed = %q", renamed)
+	}
+	events := audits()
+	if len(events) != 3 {
+		t.Fatalf("audit = %+v", events)
+	}
+	for _, e := range events {
+		var detail map[string]string
+		if err := json.Unmarshal(e.Detail, &detail); err != nil || e.Action != "connector.category_rename" || e.ActorEmail != nil || e.Source != "local" ||
+			detail["name"] != want[e.ResourceID][0] || detail["previous"] == "" || detail["reason"] != "name_rules" {
+			t.Fatalf("audit entry = %+v, %s", e, e.Detail)
+		}
+	}
+
+	done = readOnly()
+	if renamed, err := db.NormalizeCategoryNames(ctx, base); err != nil || renamed != nil {
+		t.Fatalf("settled = %+v, %v", renamed, err)
+	}
+	done()
+	for _, name := range []string{"한글", "한글 (2)", "STRASSE", "I", "ＤＥＶ (2)"} {
 		if _, err := db.CreateConnectorCategory(ctx, name); !errors.Is(err, ErrCategoryExists) {
 			t.Errorf("%q = %v", name, err)
 		}

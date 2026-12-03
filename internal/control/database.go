@@ -56,10 +56,6 @@ func Open(ctx context.Context, path string) (*Database, error) {
 		db.Close()
 		return nil, err
 	}
-	if err := normalizeCategoryNames(ctx, db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("category names: %w", err)
-	}
 	if err := securefs.DatabaseFiles(path); err != nil {
 		db.Close()
 		return nil, err
@@ -345,9 +341,9 @@ CREATE TABLE usage_total_minutely (
 `}, {version: 18, apply: upgradeHoneypotConditions}, {version: 19, sql: `
 -- Folders for tunnels in the console, one level deep. A tunnel is in at most
 -- one; deleting a folder leaves its tunnels in none.
--- name_key is the name folded in Go (categoryKey, which Open brings older
--- rows up to): COLLATE NOCASE folds only ASCII, and names must not differ
--- only in case in any script.
+-- name_key is the name folded in Go (categoryKey; the Outlet brings older
+-- rows up to it at start): COLLATE NOCASE folds only ASCII, and names must
+-- not differ only in case in any script.
 CREATE TABLE connector_categories (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

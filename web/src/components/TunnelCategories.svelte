@@ -142,8 +142,10 @@
     event.preventDefault();
     if (busy) return;
     // 서버처럼 NFC로 합친 뒤 글자 수를 확인합니다. 입력창의 maxlength는 UTF-16 단위라 분해형 한글이나 이모지를 32자 전에 자르므로 쓰지 않습니다.
+    // 이전 릴리스가 저장한 이름은 NFC가 아닐 수 있으므로, 표기만 다른 자기 이름은 바꾸지 않은 것으로 보고 이름 변경도 길이 확인도 건너뜁니다.
     const clean = name.normalize('NFC').trim();
-    if ([...clean].length > 32) {
+    const unchanged = !!editingId && clean === savedName.normalize('NFC').trim();
+    if (!unchanged && [...clean].length > 32) {
       error = t().invalidName;
       return;
     }
@@ -155,7 +157,7 @@
         editingId = created.id;
         createdHere = true;
         savedName = created.name;
-      } else if (clean !== savedName) {
+      } else if (!unchanged) {
         const renamed = await api<ConnectorCategory>(`/api/v1/connector-categories/${encodeURIComponent(editingId)}`, { method: 'PATCH', body: JSON.stringify({ name: clean }) });
         savedName = renamed.name;
       }

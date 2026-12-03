@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -11,6 +13,7 @@ import (
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+	"golang.org/x/text/width"
 )
 
 var (
@@ -75,84 +78,160 @@ func blank(r rune) bool {
 	return false
 }
 
-// categoryKey is what makes two names the same. It approximates Unicode's
-// NFKC_Casefold, which is meant for this: compatibility forms fold to their
-// plain letters (Ｄｅｖ is Dev), case folds in every script (Straße is
-// STRASSE), characters that draw nothing are dropped, and so are runs of
-// spaces the console would show as one. Names that read the same can't
-// stand side by side as two segments.
+// categoryKey is what makes two names the same: equal once full- and
+// half-width forms take their usual width (Ｄｅｖ is Dev), case folds in
+// every script (Straße is STRASSE), characters that draw nothing are
+// dropped, and runs of spaces the console shows as one are one space. Names
+// that read the same can't stand side by side as two segments. It stays
+// with canonical composition rather than NFKC, which would also make ㄱㅏ
+// read as 가 and ① as 1.
 func categoryKey(name string) string {
-	key := strings.Map(keyRune, norm.NFKD.String(name))
-	// A Caser keeps state, so each call takes its own.
-	key = strings.Map(keyRune, norm.NFKC.String(cases.Fold().String(key)))
-	return strings.Join(strings.Fields(key), " ")
+	key := keepVisible(width.Fold.String(name))
+	// A Caser keeps state, so each call takes its own. Folding leaves
+	// Cherokee in upper case, which ToLower then brings down like the
+	// lower-case letters.
+	key = strings.ToLower(cases.Fold().String(norm.NFC.String(key)))
+	return strings.Join(strings.Fields(norm.NFC.String(key)), " ")
 }
 
-// keyRune drops Unicode's default ignorable code points and turns every
-// space into a plain one, for categoryKey.
-func keyRune(r rune) rune {
-	if unicode.IsSpace(r) {
-		return ' '
+// keepVisible drops what draws nothing from a name: Unicode's default
+// ignorable code points, other format characters but the prepended
+// concatenation marks, and blank letters. Tag characters stay after a
+// black flag, where they spell which flag (England's or Scotland's). Every
+// space becomes a plain one.
+func keepVisible(name string) string {
+	var b strings.Builder
+	flag := false
+	for _, r := range name {
+		tag := r >= 0xE0020 && r <= 0xE007F
+		switch {
+		case unicode.IsSpace(r):
+			b.WriteRune(' ')
+		case tag && flag:
+			b.WriteRune(r)
+		case tag || blank(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+			(unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)):
+		default:
+			b.WriteRune(r)
+		}
+		if !tag {
+			flag = r == 0x1F3F4
+		}
 	}
-	if unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
-		(unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r) && (r < 0xFFF9 || r > 0xFFFB) && (r < 0x13430 || r > 0x1343F)) {
-		return -1
-	}
-	return r
+	return b.String()
 }
 
-// normalizeCategoryNames brings names saved by 0.10.0, or by it again
-// after a rollback, to NFC and their keys to categoryKey. It runs at every
-// start; with nothing to change it only reads. A name whose new key another
-// category already holds keeps its old name and key, so both stay as they
-// were and can be told apart by renaming one.
-func normalizeCategoryNames(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
+// CategoryRename is a name NormalizeCategoryNames changed.
+type CategoryRename struct{ ID, From, To string }
+
+// NormalizeCategoryNames brings categories an older release saved (0.10.0,
+// also again after a rollback) to today's rules: names in NFC, keyed by
+// categoryKey. Of names that now read the same, one already stored that way
+// keeps its name, else the oldest; the others get " (2)", " (3)", … so no
+// two segments look alike. Each changed name goes to the audit log in the
+// same transaction. With nothing to change it only reads.
+func (d *Database) NormalizeCategoryNames(ctx context.Context, now time.Time) ([]CategoryRename, error) {
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
-	// A test opens a database migrated only up to before categories.
-	var exists int
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'connector_categories')").Scan(&exists); err != nil || exists == 0 {
-		return err
-	}
+	type category struct{ id, name, key, next, nextKey string }
 	rows, err := tx.QueryContext(ctx, "SELECT id, name, name_key FROM connector_categories ORDER BY created_at, id")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	type change struct{ id, name, key string }
-	var changes []change
+	var all []*category
 	for rows.Next() {
-		var id, name, key string
-		if err := rows.Scan(&id, &name, &key); err != nil {
+		c := &category{}
+		if err := rows.Scan(&c.id, &c.name, &c.key); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
-		next := name
-		if utf8.ValidString(name) {
-			next = norm.NFC.String(name)
+		// A name NFC would make invalid, such as one that composing
+		// lengthens past the limit, stays as it is.
+		c.next = c.name
+		if name, ok := NormalizeCategoryName(c.name); ok {
+			c.next = name
 		}
-		if nextKey := categoryKey(next); next != name || nextKey != key {
-			changes = append(changes, change{id, next, nextKey})
-		}
+		c.nextKey = categoryKey(c.next)
+		all = append(all, c)
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	if len(changes) == 0 {
-		return nil
+	settled := func(c *category) bool { return c.next == c.name && c.nextKey == c.key }
+	slices.SortStableFunc(all, func(a, b *category) int {
+		switch {
+		case settled(a) == settled(b):
+			return 0
+		case settled(a):
+			return -1
+		}
+		return 1
+	})
+	taken := map[string]bool{}
+	var losers []*category
+	for _, c := range all {
+		if taken[c.nextKey] {
+			losers = append(losers, c)
+			continue
+		}
+		taken[c.nextKey] = true
 	}
-	for _, c := range changes {
-		_, err := tx.ExecContext(ctx, "UPDATE connector_categories SET name = ?, name_key = ? WHERE id = ?", c.name, c.key, c.id)
-		if err != nil && !isDuplicate(err) {
-			return err
+	for _, c := range losers {
+		for n := 2; ; n++ {
+			suffix := fmt.Sprintf(" (%d)", n)
+			base := []rune(c.next)
+			if keep := MaxCategoryNameLength - utf8.RuneCountInString(suffix); len(base) > keep {
+				base = base[:keep]
+			}
+			name := norm.NFC.String(strings.TrimSpace(string(base)) + suffix)
+			if key := categoryKey(name); !taken[key] {
+				taken[key] = true
+				c.next, c.nextKey = name, key
+				break
+			}
 		}
 	}
-	return tx.Commit()
+	var changed []*category
+	for _, c := range all {
+		if !settled(c) {
+			changed = append(changed, c)
+		}
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	// Free every key that moves first, so one category can take a key
+	// another gives up. No real key has a control character.
+	for _, c := range changed {
+		if _, err := tx.ExecContext(ctx, "UPDATE connector_categories SET name_key = ? WHERE id = ?", "\x01"+c.id, c.id); err != nil {
+			return nil, err
+		}
+	}
+	var renamed []CategoryRename
+	var entries []AuditEntry
+	for _, c := range changed {
+		if _, err := tx.ExecContext(ctx, "UPDATE connector_categories SET name = ?, name_key = ? WHERE id = ?", c.next, c.nextKey, c.id); err != nil {
+			return nil, err
+		}
+		if c.next != c.name {
+			renamed = append(renamed, CategoryRename{ID: c.id, From: c.name, To: c.next})
+			entries = append(entries, AuditEntry{At: now, Action: "connector.category_rename", ResourceType: "connector_category", ResourceID: c.id, Source: "local",
+				Detail: map[string]any{"name": c.next, "previous": c.name, "reason": "name_rules"}})
+		}
+	}
+	if err := insertAudits(ctx, tx, entries); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return renamed, nil
 }
 
 // ListConnectorCategories returns every category by name.

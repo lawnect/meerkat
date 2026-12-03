@@ -48,6 +48,16 @@ func run() error {
 		slog.Warn(warning)
 	}
 	controlDB.SetDefaults(defaults)
+	// Category names an older release saved follow today's name rules. Only
+	// the console reads them, so a failure keeps the Outlet running and the
+	// next start tries again.
+	if renamed, err := controlDB.NormalizeCategoryNames(context.Background(), time.Now()); err != nil {
+		slog.Warn("tunnel category names weren't brought to the current name rules", "error", err.Error())
+	} else {
+		for _, r := range renamed {
+			slog.Info("tunnel category renamed to the current name rules", "id", r.ID, "from", r.From, "to", r.To)
+		}
+	}
 	// The environment's domain and management host apply before the Outlet
 	// writes Caddy's and the tunnel's configuration. A refused change (public
 	// addresses still use the old domain) keeps the Outlet running.

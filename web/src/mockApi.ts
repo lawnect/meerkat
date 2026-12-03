@@ -150,9 +150,17 @@ const state: {
 };
 
 const sortedCategories = (): ConnectorCategory[] => [...state.categories].sort((a, b) => a.name.localeCompare(b.name)).map((category) => ({ ...category }));
-// 서버의 categoryKey를 흉내 냅니다: 호환 정규화, 대소문자 접기, 보이지 않는 문자 제거, 연속 공백 하나로.
+// 서버의 categoryKey를 흉내 냅니다: 전각 영숫자는 반각으로, 대소문자 접기, 보이지 않는 문자 제거, 연속 공백 하나로.
 const categoryKey = (name: string): string =>
-  name.normalize('NFKD').replace(/\p{Default_Ignorable_Code_Point}/gu, '').toUpperCase().toLowerCase().normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/gu, ' ').trim();
+  name
+    .replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replaceAll('ß', 'ss')
+    .replaceAll('ς', 'σ')
+    .replace(/\s+/gu, ' ')
+    .trim();
 function categoryName(raw: unknown, self = ''): string {
   const name = typeof raw === 'string' ? raw.normalize('NFC').trim() : '';
   if (!name || [...name].length > 32 || /\p{Cc}/u.test(name)) fail('invalid_category_name');
