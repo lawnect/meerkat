@@ -58,6 +58,15 @@ export interface Connector {
   last_seen?: string;
   // Connector가 마지막 하트비트로 알린 릴리스 버전(예: "0.5.1"). 첫 하트비트 전에는 없습니다.
   version?: string;
+  // 속한 카테고리(ConnectorCategory.id). 비어 있거나 없으면 미분류입니다.
+  category_id?: string;
+}
+
+// 터널을 묶는 한 단계짜리 카테고리(폴더). 이름은 대소문자 구분 없이 겹칠 수 없고 32자까지입니다.
+export interface ConnectorCategory {
+  id: string;
+  name: string;
+  created_at: string;
 }
 
 export interface Target {
@@ -105,6 +114,7 @@ export interface ServiceRecord {
 
 export interface DashboardData {
   connectors: Connector[];
+  categories: ConnectorCategory[];
   services: Service[];
   routes: Route[];
   records: ServiceRecord[];

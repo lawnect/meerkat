@@ -28,6 +28,10 @@ GET    /api/v1/diagnostics/trace
 GET    /api/v1/connectors
 GET    /api/v1/connectors/:id/usage
 POST   /api/v1/connectors
+PATCH  /api/v1/connectors/:id
+POST   /api/v1/connector-categories
+PATCH  /api/v1/connector-categories/:id
+DELETE /api/v1/connector-categories/:id
 GET    /api/v1/connectors/:id
 POST   /api/v1/connectors/:id/enrollment-tokens
 POST   /api/v1/connectors/:id/revoke
@@ -43,7 +47,9 @@ Outlet 응답의 `modes`는 도메인마다 DNS 방식을 담는다. `wildcard`�
 
 `POST /api/v1/outlet/tunnel/check`는 `{"address":"..."}`의 주소를, 비어 있으면 현재 터널 주소를 Outlet에서 DNS 조회한 뒤 조회된 IP마다(최대 8개) TCP 연결을 시도해 `reachable`과 IP별 `results`(`latency_ms`, `error`: `connection_refused`, `timeout`, `unreachable`, `connection_failed`, `address_not_allowed`)를 반환한다. 루프백, 링크 로컬, 멀티캐스트 주소는 Connector가 접속할 수 없는 주소이므로 연결하지 않고 `address_not_allowed`로 표시한다. DNS 조회 실패는 `error: dns_lookup_failed`로 표시한다. 응답한 서버가 이 Outlet인지와 Connector 쪽 방화벽은 확인하지 않는다. 터널 주소가 없으면 `409 tunnel_address_unset`을 반환한다.
 
-`POST /api/v1/connectors`는 `name`과 선택 항목 `description`(관리자 메모, 줄바꿈을 제외한 제어 문자 없이 최대 500자)을 받는다. `PATCH /api/v1/connectors/{id}`에 `{"description":"..."}`나 `{"display_name":"..."}`(관리 화면에 보일 이름, 64자까지, 비우면 `name`을 보여줌)를 보내 바꾼다. 둘 다 없으면 `400 invalid_request`, 형식이 잘못되면 `400 invalid_description`/`invalid_display_name`, 없는 Connector면 `404 connector_not_found`다. `name`은 Connector 등록과 설치 명령·컨테이너 이름에 쓰이므로 바꿀 수 없다. 메모는 관리 화면에만 쓰이고 Connector 설정에는 포함되지 않는다. `GET /api/v1/connectors`의 각 Connector는 마지막 heartbeat가 알린 Connector 버전을 `version`(예: `0.5.2`)으로 담으며, heartbeat를 받기 전에는 없다.
+`POST /api/v1/connectors`는 `name`과 선택 항목 `description`(관리자 메모, 줄바꿈을 제외한 제어 문자 없이 최대 500자), `category_id`(터널 분류, 아래)를 받는다. `PATCH /api/v1/connectors/{id}`에 `{"description":"..."}`, `{"display_name":"..."}`(관리 화면에 보일 이름, 64자까지, 비우면 `name`을 보여줌), `{"category_id":"..."}`(빈 문자열이면 분류 해제)를 보내 바꾼다. 셋 다 없으면 `400 invalid_request`, 형식이 잘못되면 `400 invalid_description`/`invalid_display_name`, 없는 Connector면 `404 connector_not_found`, 없는 분류면 `404 category_not_found`다. 여러 항목을 함께 보내면 거부될 만한 것을 모두 먼저 확인하므로, 하나라도 거부되면 아무것도 바뀌지 않는다. 응답은 `id`와 바꾼 항목만 담는다. `name`은 Connector 등록과 설치 명령·컨테이너 이름에 쓰이므로 바꿀 수 없다. 메모는 관리 화면에만 쓰이고 Connector 설정에는 포함되지 않는다. `GET /api/v1/connectors`의 각 Connector는 마지막 heartbeat가 알린 Connector 버전을 `version`(예: `0.5.2`)으로 담으며, heartbeat를 받기 전에는 없다.
+
+터널은 분류(폴더)로 묶을 수 있다. 분류는 한 단계뿐이고, 터널은 분류 하나에만 속하거나 어디에도 속하지 않는다. `GET /api/v1/connectors`의 응답은 `{"connectors": [...], "categories": [{"id","name","created_at"}, ...]}`이며 `categories`는 이름순(대소문자 구분 없음)이다. 각 Connector의 `category_id`는 분류 ID이고, 분류가 없으면 빈 문자열이다. `POST /api/v1/connector-categories`에 `{"name":"..."}`을 보내 만들면 `201`과 분류를 반환하고, `PATCH /api/v1/connector-categories/{id}`에 `{"name":"..."}`을 보내 이름을 바꾸면 `200`과 분류를 반환한다. 이름은 앞뒤 공백을 지운 1–32자이고 제어 문자를 쓸 수 없으며, 어기면 `400 invalid_category_name`이다. 이름은 대소문자 구분 없이 고유해야 하며 겹치면 `409 category_name_taken`, 분류는 50개까지이고 넘으면 `409 too_many_categories`다. 없는 분류는 `404 category_not_found`, 저장에 실패하면 `503 persistence_failed`다. `DELETE /api/v1/connector-categories/{id}`는 `200 {"id": "..."}`을 반환하며, 그 분류의 터널은 삭제하지 않고 분류 없음으로 둔다. 분류는 관리 화면에서만 쓰이고 Connector 설정과 라우팅에는 영향이 없다.
 
 Connector 폐기는 관련 Service·Route의 새 연결을 먼저 차단한 뒤 identity를 폐기한다.
 
@@ -236,7 +242,8 @@ SSH 터널로 접속하는 **로컬 관리 포트**의 로그인은 코드 없�
 | 분류 | 동작 |
 | --- | --- |
 | 세션 | `session.login`, `session.login_failed`, `session.second_factor`, `session.second_factor_failed`, `session.logout`, `setup.admin_create` |
-| 터널 | `connector.create`, `connector.delete`, `connector.describe`, `connector.rename`, `connector.token_issue`, `connector.token_reset`, `connector.enroll`, `connector.enroll_failed` |
+| 터널 | `connector.create`, `connector.delete`, `connector.describe`, `connector.rename`, `connector.categorize`, `connector.token_issue`, `connector.token_reset`, `connector.enroll`, `connector.enroll_failed` |
+| 터널 분류 | `connector_category.create`, `connector_category.rename`, `connector_category.delete` |
 | 서비스·공개 주소 | `service.create`, `service.update`, `service.delete`, `route.create`, `route.delete` |
 | 도메인·터널 주소 | `domain.set`, `domain.add`, `domain.remove`, `domain.mode`, `tunnel.update` |
 | 알림·보안 | `telegram.update`, `telegram.test`, `telegram.delete`, `alert_rules.update`, `second_factor.update`, `security.rate_limit`, `security.connection_limits`, `security.tunnel_guard`, `security.block_rules`, `security.client_bans`, `security.client_ban_release`, `security.sso`, `security.sso_reset`, `security.hsts`, `security.admin_access`, `security.ip_address_create`, `security.ip_address_update`, `security.ip_address_delete` |

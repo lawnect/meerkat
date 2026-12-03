@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Add, ArrowReset20, ArrowRight, ArrowSync, ArrowTrending12, Box, Checkmark, Code, Copy, Cube20, Delete, Globe12, Grid, Home12, Info, Key, NumberSymbol, Open12, PlugConnected20, Search, Search20, Shield12, Storage, Tag, TextBulletListLtr, Warning } from '../icons';
+  import { Add, ArrowReset20, ArrowRight, ArrowSync, ArrowTrending12, Box, Checkmark, Code, Copy, Cube20, Delete, Globe12, Folder, Folder20, Grid, Home12, Info, Key, NumberSymbol, Open12, PlugConnected20, Search, Search20, Shield12, Storage, Tag, TextBulletListLtr, Warning } from '../icons';
   import { onMount } from 'svelte';
   import { type FilterFn, createColumnHelper, createTable, renderComponent, renderSnippet } from '@tanstack/svelte-table';
   import DataTable from '../components/data-table/DataTable.svelte';
@@ -41,6 +41,7 @@
   import Status from '../components/Status.svelte';
   import TruncateText from '../components/TruncateText.svelte';
   import TunnelAccess from '../components/TunnelAccess.svelte';
+  import TunnelCategories from '../components/TunnelCategories.svelte';
   import TunnelPreview from '../components/TunnelPreview.svelte';
   import UsageChart from '../components/UsageChart.svelte';
   import VersionBadge from '../components/VersionBadge.svelte';
@@ -77,6 +78,8 @@
     createdOn: (date: string) => `Created ${date}`,
     detailsAria: (name: string) => `View details for tunnel ${name}`,
     noMatchesTitle: 'No matching tunnels',
+    emptyCategoryTitle: 'No tunnels in this category',
+    emptyCategoryHint: 'Edit the category to move tunnels into it.',
     clearFilters: 'Clear filters',
     noTunnelsTitle: 'No tunnels yet',
     noTunnels: 'Create a tunnel and install it on your server to publish your apps.',
@@ -170,6 +173,13 @@
     created: 'Created',
     descriptionLabel: 'Description',
     descriptionOptional: 'Description (optional)',
+    category: 'Category',
+    categoryOptional: 'Category (optional)',
+    uncategorized: 'Uncategorized',
+    editCategory: 'Change category',
+    noCategoriesHint: 'Add categories above the tunnel list.',
+    categorySaveFailed: (reason: string) => `Couldn't save the category: ${reason}`,
+    categoryNotFound: 'The category no longer exists. Reload the page and try again.',
     descriptionPlaceholder: 'What runs here, who owns it…',
     addDescription: 'Add description',
     editDescription: 'Edit description',
@@ -252,6 +262,8 @@
     createdOn: (date: string) => `${date} 생성`,
     detailsAria: (name: string) => `${name} 터널 상세 보기`,
     noMatchesTitle: '조건에 맞는 터널이 없습니다',
+    emptyCategoryTitle: '이 카테고리에 터널이 없습니다',
+    emptyCategoryHint: '카테고리 편집에서 터널을 추가할 수 있습니다.',
     clearFilters: '필터 초기화',
     noTunnelsTitle: '아직 터널이 없습니다',
     noTunnels: '터널을 만들어 서버에 설치하면 앱을 공개할 수 있습니다.',
@@ -345,6 +357,13 @@
     created: '생성일',
     descriptionLabel: '설명',
     descriptionOptional: '설명 (선택)',
+    category: '카테고리',
+    categoryOptional: '카테고리 (선택)',
+    uncategorized: '미분류',
+    editCategory: '카테고리 변경',
+    noCategoriesHint: '카테고리는 터널 목록 위에서 추가할 수 있습니다.',
+    categorySaveFailed: (reason: string) => `카테고리를 저장하지 못했습니다: ${reason}`,
+    categoryNotFound: '카테고리가 이미 삭제되었습니다. 페이지를 새로고침한 후 다시 시도하십시오.',
     descriptionPlaceholder: '용도, 담당자 등',
     addDescription: '설명 추가',
     editDescription: '설명 수정',
@@ -422,6 +441,11 @@
   let nameInput = $state('');
   let nameBusy = $state(false);
   let nameError = $state('');
+  let categoryOpen = $state(false);
+  let categoryInput = $state('');
+  let categoryBusy = $state(false);
+  let categoryError = $state('');
+  let newCategory = $state('');
   let descriptionOpen = $state(false);
   let descriptionInput = $state('');
   let descriptionBusy = $state(false);
@@ -476,7 +500,8 @@
     ? t().usageUpdated(now - Date.parse(usage.updated_at) > 60000, new Date(usage.updated_at).toLocaleTimeString(intlLocale(), { hour: 'numeric', minute: '2-digit' }))
     : t().usageWaiting);
   // 터널 목록은 shadcn Data Table 문서처럼 TanStack Table 하나가 필터·정렬·페이지를 맡고, 카드 보기와 표 보기가 같은 행을 씁니다.
-  type TunnelRow = { connector: Connector; services: number; hostnames: string[]; domains: string[] };
+  // category는 속한 카테고리 id이고, 없거나 지워진 카테고리면 'none'(미분류)입니다.
+  type TunnelRow = { connector: Connector; services: number; hostnames: string[]; domains: string[]; category: string };
   const columnHelper = createColumnHelper<typeof features, TunnelRow>();
   const statusOrder: Record<string, number> = { connected: 0, connecting: 1, unknown: 2, draft: 3, stale: 4, disconnected: 5, error: 6 };
 
@@ -486,6 +511,7 @@
     return String(value).trim().toLocaleLowerCase().split(/\s+/).filter(Boolean).every((term) => name.includes(term));
   };
   const domainFilter: FilterFn<typeof features, TunnelRow> = (row, _columnId, value: string) => (value === 'none' ? row.original.hostnames.length === 0 : row.original.domains.includes(value));
+  const categoryFilter: FilterFn<typeof features, TunnelRow> = (row, _columnId, value: string) => row.original.category === value;
   const statusFilter: FilterFn<typeof features, TunnelRow> = (row, _columnId, value: ConnectionFilter) => {
     const status = row.original.connector.status;
     if (value === 'connected') return status === 'connected';
@@ -512,6 +538,14 @@
       cell: () => '',
       enableSorting: false,
       filterFn: domainFilter,
+    }),
+    // 카테고리도 보이지 않는 열로 두고, 목록 위 카테고리 줄(segmented)이 필터 값을 정합니다.
+    columnHelper.accessor((row) => row.category, {
+      id: 'category',
+      header: () => t().category,
+      cell: () => '',
+      enableSorting: false,
+      filterFn: categoryFilter,
     }),
     columnHelper.accessor((row) => row.connector.description ?? '', {
       id: 'description',
@@ -572,14 +606,17 @@
     services: tunnelFigures.get(connector.id)?.services ?? 0,
     hostnames: tunnelFigures.get(connector.id)?.hostnames ?? [],
     domains: registeredDomains.filter((domain) => (tunnelFigures.get(connector.id)?.hostnames ?? []).some((hostname) => hostname.endsWith(`.${domain}`))),
+    category: connector.category_id && data.categories.some((category) => category.id === connector.category_id) ? connector.category_id : 'none',
   })));
-  // 검색·상태·도메인 필터, 정렬, 페이지는 주소(?q=&status=&domain=&sort=&page=)가 단일 출처입니다.
+  // 검색·상태·도메인·카테고리 필터, 정렬, 페이지는 주소(?q=&status=&domain=&category=&sort=&page=)가 단일 출처입니다.
+  // 카테고리 id는 'm_'로 시작하므로 미분류를 뜻하는 'none'과 겹치지 않습니다.
   // 문제가 있는 터널(오류·끊김·응답 없음)이 첫 페이지 맨 위에 오도록 상태 내림차순, 같은 상태는 이름순으로 시작합니다.
   const urlTable = urlTableState({
     filters: [
       { param: 'q', column: 'name' },
       { param: 'status', column: 'status', allowed: ['connected', 'pending', 'problem'] },
       { param: 'domain', column: 'domain', allowed: () => ['none', ...registeredDomains] },
+      { param: 'category', column: 'category', allowed: () => ['none', ...data.categories.map((category) => category.id)] },
     ],
     sortable: ['name', 'status', 'services', 'lastSeen', 'created'],
     defaultSort: [{ id: 'status', desc: true }, { id: 'name', desc: false }],
@@ -591,7 +628,7 @@
     columns,
     getRowId: (row) => row.connector.id,
     sortDescFirst: false,
-    initialState: { columnVisibility: { domain: false } },
+    initialState: { columnVisibility: { domain: false, category: false } },
     ...urlTable.handlers,
     get state() { return urlTable.state; },
   });
@@ -599,7 +636,10 @@
   const searchValue = $derived((table.getColumn('name')?.getFilterValue() as string | undefined) ?? '');
   const statusValue = $derived((table.getColumn('status')?.getFilterValue() as ConnectionFilter | undefined) ?? 'all');
   const domainValue = $derived((table.getColumn('domain')?.getFilterValue() as string | undefined) ?? 'all');
+  const categoryValue = $derived((table.getColumn('category')?.getFilterValue() as string | undefined) ?? '');
   const filtersActive = $derived(Boolean(searchValue.trim()) || statusValue !== 'all' || domainValue !== 'all');
+  const selectedCategory = $derived(data.categories.find((category) => category.id === selected?.category_id));
+  const sortedCategories = $derived([...data.categories].sort((a, b) => a.name.localeCompare(b.name, intlLocale())));
   const filteredCount = $derived(table.getFilteredRowModel().rows.length);
 
   // 설치 안내의 진행 단계: 만들기 → 설치 → 연결 → 서비스 추가
@@ -678,8 +718,36 @@
     setParams({ view: mode });
   }
 
+  // 필터 초기화는 카테고리를 그대로 둡니다. 카테고리는 필터보다 위치(폴더)에 가깝습니다.
   function clearFilters(): void {
-    table.setColumnFilters([]);
+    table.setColumnFilters((filters) => filters.filter((filter) => filter.id === 'category'));
+  }
+
+  function setCategoryFilter(next: string): void {
+    table.getColumn('category')?.setFilterValue(next || undefined);
+  }
+
+  function openCategoryDialog(): void {
+    categoryInput = selectedCategory?.id ?? '';
+    categoryError = '';
+    categoryOpen = true;
+  }
+
+  async function saveCategory(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (!selected || categoryBusy) return;
+    categoryBusy = true;
+    categoryError = '';
+    try {
+      await api(`/api/v1/connectors/${encodeURIComponent(selected.id)}`, { method: 'PATCH', body: JSON.stringify({ category_id: categoryInput }) });
+      await onChanged();
+      categoryOpen = false;
+    } catch (cause) {
+      const code = errorMessage(cause);
+      categoryError = t().categorySaveFailed(code === 'category_not_found' ? t().categoryNotFound : code === 'connector_not_found' ? t().tunnelNotFound : code);
+    } finally {
+      categoryBusy = false;
+    }
   }
 
   function tunnelError(cause: unknown): string {
@@ -688,6 +756,7 @@
       invalid_connector: t().invalidTunnel,
       connector_name_taken: t().nameTaken,
       connector_not_found: t().tunnelNotFound,
+      category_not_found: t().categoryNotFound,
     };
     return labels[code] || code;
   }
@@ -737,6 +806,8 @@
 
   function openCreateDialog(): void {
     createError = '';
+    // 카테고리를 고른 채로 만들면 그 카테고리에 넣습니다.
+    newCategory = data.categories.some((category) => category.id === categoryValue) ? categoryValue : '';
     createOpen = true;
   }
 
@@ -835,7 +906,7 @@
     createError = '';
     createBusy = true;
     try {
-      const connector = await api<Connector>('/api/v1/connectors', { method: 'POST', body: JSON.stringify({ name, description: newDescription.trim() }) });
+      const connector = await api<Connector>('/api/v1/connectors', { method: 'POST', body: JSON.stringify({ name, description: newDescription.trim(), ...(newCategory ? { category_id: newCategory } : {}) }) });
       connectorState.enrollment = null;
       connectorState.enrollmentWasReset = false;
       name = '';
@@ -1305,6 +1376,20 @@
                     <Tooltip.Content>{t().editDescription}</Tooltip.Content>
                   </Tooltip.Root>
                 </dd>
+                <dt class="text-muted-foreground">{t().category}</dt>
+                <dd class="min-w-0">
+                  <Tooltip.Root>
+                    <Tooltip.Trigger>
+                      {#snippet child({ props })}
+                        <button {...props} type="button" class={['inline-flex max-w-full cursor-pointer items-center gap-1.5 text-left text-link outline-none focus-visible:ring-3 focus-visible:ring-ring/50', !selectedCategory && 'text-muted-foreground']} onclick={openCategoryDialog}>
+                          {#if selectedCategory}<Folder class="shrink-0 text-muted-foreground" aria-hidden="true" />{/if}
+                          <span class="wrap-anywhere">{selectedCategory?.name ?? t().uncategorized}</span>
+                        </button>
+                      {/snippet}
+                    </Tooltip.Trigger>
+                    <Tooltip.Content>{t().editCategory}</Tooltip.Content>
+                  </Tooltip.Root>
+                </dd>
                 <!-- 접속 URL: 이 터널의 공개 주소마다 한 줄씩 새 탭으로 여는 링크입니다. -->
                 <dt class="self-start text-muted-foreground">{t().accessUrls}</dt>
                 <dd class="grid min-w-0 gap-1">
@@ -1416,6 +1501,7 @@
     <PageHead title={t().tunnels} action={data.connectors.length ? newTunnelAction : undefined} />
     {#if data.connectors.length}
       <div class="grid gap-4">
+        <TunnelCategories categories={data.categories} connectors={data.connectors} value={categoryValue} onSelect={setCategoryFilter} {onChanged} />
         <div class="flex flex-wrap items-center gap-2" role="search" aria-label={t().searchFilterAria}>
           <InputGroup.Root class="min-w-48 grow sm:max-w-sm sm:grow-0">
             <InputGroup.Addon><Search aria-hidden="true" /></InputGroup.Addon>
@@ -1493,6 +1579,15 @@
             <DataTable {table} ariaLabel={t().tunnelListAria} />
           {/if}
           <DataTablePagination {table} />
+        {:else if categoryValue && !filtersActive}
+          <!-- 고른 카테고리가 비어 있을 때입니다(필터를 걸지 않음). -->
+          <Empty.Root class="border border-dashed bg-card">
+            <Empty.Header>
+              <Empty.Media variant="icon"><Folder20 class="size-5" aria-hidden="true" /></Empty.Media>
+              <Empty.Title>{t().emptyCategoryTitle}</Empty.Title>
+              {#if categoryValue !== 'none'}<Empty.Description>{t().emptyCategoryHint}</Empty.Description>{/if}
+            </Empty.Header>
+          </Empty.Root>
         {:else}
           <Empty.Root class="border border-dashed bg-card">
             <Empty.Header>
@@ -1576,6 +1671,12 @@
           <Field.Label for="connector-description">{t().descriptionOptional}</Field.Label>
           <Textarea id="connector-description" bind:value={newDescription} placeholder={t().descriptionPlaceholder} maxlength={500} rows={3} />
         </Field.Field>
+        {#if data.categories.length}
+          <Field.Field>
+            <Field.Label for="connector-category">{t().categoryOptional}</Field.Label>
+            {@render categorySelect('connector-category', () => newCategory, (next) => { newCategory = next; })}
+          </Field.Field>
+        {/if}
       </Field.Group>
       {#if createError}<Alert.Root variant="destructive"><Warning aria-hidden="true" /><Alert.Description>{createError}</Alert.Description></Alert.Root>{/if}
       <Dialog.Footer>
@@ -1627,6 +1728,37 @@
     </form>
   </Dialog.Content>
 </Dialog.Root>
+
+<Dialog.Root bind:open={() => categoryOpen, (next) => { if (!categoryBusy) categoryOpen = next; }}>
+  <Dialog.Content class="sm:max-w-md">
+    <form class="grid gap-4" onsubmit={saveCategory}>
+      <Dialog.Header>
+        <Dialog.Title>{t().editCategory}</Dialog.Title>
+      </Dialog.Header>
+      <Field.Group>
+        <Field.Field data-invalid={categoryError ? 'true' : undefined}>
+          <Field.Label for="connector-category-edit">{t().category}</Field.Label>
+          {@render categorySelect('connector-category-edit', () => categoryInput, (next) => { categoryInput = next; })}
+          {#if !data.categories.length}<Field.Description>{t().noCategoriesHint}</Field.Description>{/if}
+          {#if categoryError}<Field.Error>{categoryError}</Field.Error>{/if}
+        </Field.Field>
+      </Field.Group>
+      <Dialog.Footer>
+        <Button variant="outline" disabled={categoryBusy} onclick={() => (categoryOpen = false)}>{t().cancel}</Button>
+        <Button type="submit" disabled={categoryBusy}>{#if categoryBusy}<Spinner aria-hidden="true" />{t().saving}{:else}{t().save}{/if}</Button>
+      </Dialog.Footer>
+    </form>
+  </Dialog.Content>
+</Dialog.Root>
+
+{#snippet categorySelect(id: string, get: () => string, set: (next: string) => void)}
+  <NativeSelect.Root {id} class="w-full" bind:value={get, set}>
+    <NativeSelect.Option value="">{t().uncategorized}</NativeSelect.Option>
+    {#each sortedCategories as category (category.id)}
+      <NativeSelect.Option value={category.id}>{category.name}</NativeSelect.Option>
+    {/each}
+  </NativeSelect.Root>
+{/snippet}
 
 <ConfirmNameDialog id="reset-tunnel-token" open={resetTokenOpen} title={t().resetTitle} warning={t().resetWarning} targetName={resetTokenTarget ? connectorLabel(resetTokenTarget) : ''} submitLabel={t().resetSubmit} busy={tokenBusy} error={tokenError} onConfirm={resetToken} onClose={() => { resetTokenOpen = false; resetTokenTarget = null; tokenError = ''; }} />
 

@@ -154,6 +154,8 @@ export { default as ReOrder } from '~icons/fluent/re-order-dots-vertical-16-regu
 export { default as ArrowRight12 } from '~icons/fluent/arrow-right-12-regular';
 export { default as ArrowSync12 } from '~icons/fluent/arrow-sync-12-regular';
 export { default as Edit12 } from '~icons/fluent/edit-12-regular';
+export { default as Folder } from '~icons/fluent/folder-16-regular';
+export { default as Folder20 } from '~icons/fluent/folder-20-regular';
 export { default as ChevronRight12 } from '~icons/fluent/chevron-right-12-regular';
 export { default as CalendarLtr12 } from '~icons/fluent/calendar-ltr-12-regular';
 export { default as Shield20 } from '~icons/fluent/shield-20-regular';

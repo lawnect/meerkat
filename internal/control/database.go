@@ -338,7 +338,16 @@ CREATE TABLE usage_total_minutely (
   error_responses INTEGER NOT NULL DEFAULT 0,
   rate_limited INTEGER NOT NULL DEFAULT 0
 );
-`}, {version: 18, apply: upgradeHoneypotConditions}}
+`}, {version: 18, apply: upgradeHoneypotConditions}, {version: 19, sql: `
+-- Folders for tunnels in the console, one level deep. A tunnel is in at most
+-- one; deleting a folder leaves its tunnels in none.
+CREATE TABLE connector_categories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  created_at TEXT NOT NULL
+);
+ALTER TABLE connectors ADD COLUMN category_id TEXT REFERENCES connector_categories(id) ON DELETE SET NULL;
+`}}
 
 func migrate(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {

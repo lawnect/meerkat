@@ -1,4 +1,4 @@
-import type { AccessCondition, AccessCounts, AccessLogEntry, AccessMetrics, AccessPoliciesView, AccessPolicy, AccessProviderView, AccessToken, AccessTokenInput, AccessTokensView, CreatedAccessToken, AddressMode, AlertRules, AlertSettings, AuditEvent, BlockCondition, BlockOperator, BlockRule, BlockRulesView, ClientBan, ClientBanSettings, ClientBansView, ConnectionLimits, HstsSettings, IpAddressEntry, IpAddressesView, IpAddressInput, IpTagUse, AdminAccessSettings, AdminAccessView, RateLimitSettings, Connector, DomainMode, FailureCause, FailureLogEntry, LatencySeries, LatencyStats, LogSettings, LogView, Outlet, RequestLogEntry, RequestTopRow, RequestTopView, Route, Service, SsoSettings, Target, TunnelGuardSettings, TunnelGuardView, UsageBucket, UsageSeries, UsageUnit } from './types';
+import type { AccessCondition, AccessCounts, AccessLogEntry, AccessMetrics, AccessPoliciesView, AccessPolicy, AccessProviderView, AccessToken, AccessTokenInput, AccessTokensView, CreatedAccessToken, AddressMode, AlertRules, AlertSettings, AuditEvent, BlockCondition, BlockOperator, BlockRule, BlockRulesView, ClientBan, ClientBanSettings, ClientBansView, ConnectionLimits, HstsSettings, IpAddressEntry, IpAddressesView, IpAddressInput, IpTagUse, AdminAccessSettings, AdminAccessView, RateLimitSettings, Connector, ConnectorCategory, DomainMode, FailureCause, FailureLogEntry, LatencySeries, LatencyStats, LogSettings, LogView, Outlet, RequestLogEntry, RequestTopRow, RequestTopView, Route, Service, SsoSettings, Target, TunnelGuardSettings, TunnelGuardView, UsageBucket, UsageSeries, UsageUnit } from './types';
 import { isIpRange, splitScope } from './ipScope.svelte';
 import { accessDecisions, accessMethods, accessRequesters, failureCauseGroups, failureCauses, refusedCauses, requestClasses, requestTopPeriods, requestTopSorts, serviceCauses } from './types';
 
@@ -18,6 +18,7 @@ interface MockInput {
   password?: string;
   description?: string;
   display_name?: string;
+  category_id?: string;
   domain?: string;
   email?: string;
   mode?: string;
@@ -39,6 +40,12 @@ const SEED_LABELS: Record<string, string> = {
   'staging-api': 'Staging API',
   'office-printer': '사무실 프린터',
 };
+// 카테고리 데모: 이름과 그 카테고리에 넣어 둘 터널. 나머지 터널은 미분류입니다.
+const SEED_CATEGORIES: Array<[string, string[]]> = [
+  ['홈랩', ['nas-livingroom', 'media-server', 'paperless', 'raspberry-pi', 'vaultwarden', 'n8n', 'ollama-gpu']],
+  ['쇼핑몰', ['shop-frontend', 'shop-backend', 'shop-frontend-b', 'docs-site']],
+  ['개발', ['staging-api', 'dev-laptop', 'ci-runner', 'test-env-01', 'test-env-02', 'lab-k3s', 'git-server']],
+];
 const SEED_NOTES: Record<string, string> = {
   'nas-livingroom': '거실 NAS · 사진과 파일 백업',
   'blog-vps': '개인 블로그 VPS',
@@ -119,13 +126,19 @@ function seed() {
       })));
     }
   });
-  return { connectors, services, routes };
+  const categories: ConnectorCategory[] = SEED_CATEGORIES.map(([name], index) => ({ id: seedId(`category-${name}`), name, created_at: new Date(Date.now() - (40 - index) * day).toISOString() }));
+  for (const connector of connectors) {
+    const at = SEED_CATEGORIES.findIndex(([, names]) => names.includes(connector.name));
+    if (at >= 0) connector.category_id = categories[at].id;
+  }
+  return { connectors, categories, services, routes };
 }
 
 const state: {
   outlet: { domain: string; domains: string[]; modes: Record<string, DomainMode> };
   tunnelAddress: string;
   connectors: Connector[];
+  categories: ConnectorCategory[];
   services: Service[];
   routes: Route[];
   policies: Record<string, { mode: AddressMode; sticky: boolean }>;
@@ -135,6 +148,14 @@ const state: {
   ...seed(),
   policies: { 'shop.example.com': { mode: 'balance', sticky: true } },
 };
+
+const sortedCategories = (): ConnectorCategory[] => [...state.categories].sort((a, b) => a.name.localeCompare(b.name)).map((category) => ({ ...category }));
+function categoryName(raw: unknown, self = ''): string {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name || [...name].length > 32 || /\p{Cc}/u.test(name)) fail('invalid_category_name');
+  if (state.categories.some((category) => category.id !== self && category.name.toLowerCase() === name.toLowerCase())) fail('category_name_taken');
+  return name;
+}
 
 function routeView(route: Route): Route {
   const policy = state.policies[route.hostname] ?? { mode: 'failover', sticky: false };
@@ -1785,7 +1806,27 @@ export async function mockApi(url: string, options: RequestInit = {}): Promise<u
     delete state.outlet.modes[domain];
     return outletResponse();
   }
-  if (path === '/api/v1/connectors' && method === 'GET') return { connectors: state.connectors.map((connector) => ({ ...connector })) };
+  if (path === '/api/v1/connectors' && method === 'GET') return { connectors: state.connectors.map((connector) => ({ ...connector })), categories: sortedCategories() };
+  // 카테고리: 서버처럼 이름은 앞뒤 공백을 빼고 1–32자, 대소문자 구분 없이 겹칠 수 없으며 50개까지입니다.
+  if (path === '/api/v1/connector-categories' && method === 'POST') {
+    const name = categoryName(input.name);
+    if (state.categories.length >= 50) fail('too_many_categories');
+    const category: ConnectorCategory = { id: id(), name, created_at: now() };
+    state.categories.push(category);
+    return { ...category };
+  }
+  if (parts.length === 4 && parts[2] === 'connector-categories' && method === 'PATCH') {
+    const category = state.categories.find((item) => item.id === parts[3]);
+    if (!category) fail('category_not_found');
+    category.name = categoryName(input.name, category.id);
+    return { ...category };
+  }
+  if (parts.length === 4 && parts[2] === 'connector-categories' && method === 'DELETE') {
+    if (!state.categories.some((item) => item.id === parts[3])) fail('category_not_found');
+    state.categories = state.categories.filter((item) => item.id !== parts[3]);
+    for (const connector of state.connectors) if (connector.category_id === parts[3]) connector.category_id = '';
+    return { id: parts[3] };
+  }
   if (path === '/api/v1/usage' && method === 'GET') return usageSeries(new URL(url, 'http://localhost').searchParams);
   if (parts.length === 5 && parts[2] === 'connectors' && parts[4] === 'usage' && method === 'GET') {
     if (!state.connectors.some((connector) => connector.id === parts[3])) fail('connector_not_found');
@@ -1817,13 +1858,17 @@ export async function mockApi(url: string, options: RequestInit = {}): Promise<u
     if (state.connectors.some((connector) => connector.name === name)) fail('connector_name_taken');
     const description = (input.description ?? '').trim();
     if (description.length > 500) fail('invalid_description');
-    const connector: Connector = { id: id(), name, description, status: 'draft', created_at: now() };
+    const categoryId = input.category_id ?? '';
+    if (categoryId && !state.categories.some((category) => category.id === categoryId)) fail('category_not_found');
+    const connector: Connector = { id: id(), name, description, category_id: categoryId, status: 'draft', created_at: now() };
     state.connectors.unshift(connector);
     return { ...connector };
   }
   if (parts.length === 4 && parts[2] === 'connectors' && method === 'PATCH') {
     const connector = state.connectors.find((item) => item.id === parts[3]);
     if (!connector) fail('connector_not_found');
+    if (input.category_id && !state.categories.some((category) => category.id === input.category_id)) fail('category_not_found');
+    if (input.category_id !== undefined) connector.category_id = input.category_id;
     if (input.display_name !== undefined) {
       const displayName = input.display_name.trim();
       if ([...displayName].length > 64) fail('invalid_display_name');
@@ -1834,7 +1879,7 @@ export async function mockApi(url: string, options: RequestInit = {}): Promise<u
       if (description.length > 500) fail('invalid_description');
       connector.description = description;
     }
-    return { id: connector.id, display_name: connector.display_name ?? '', description: connector.description ?? '' };
+    return { id: connector.id, display_name: connector.display_name ?? '', description: connector.description ?? '', category_id: connector.category_id ?? '' };
   }
   if (parts.length === 4 && parts[2] === 'connectors' && method === 'DELETE') {
     const connectorIndex = state.connectors.findIndex((connector) => connector.id === parts[3]);

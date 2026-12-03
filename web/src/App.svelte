@@ -7,7 +7,7 @@
   import { outletState } from './outletState.svelte';
   import { connectionPollMs } from './polling';
   import { syncUrlState } from './urlState.svelte';
-  import type { AuthMode, Connector, DashboardData, Outlet, PageKey, Route, Service, SignInOptions } from './types';
+  import type { AuthMode, Connector, ConnectorCategory, DashboardData, Outlet, PageKey, Route, Service, SignInOptions } from './types';
   import AuthPage from './components/AuthPage.svelte';
   import BrandMark from './components/BrandMark.svelte';
   import LocaleSwitch from './components/LocaleSwitch.svelte';
@@ -52,7 +52,7 @@
   let domainDetail = $state<string | null>(domainFromPath(window.location.pathname));
   let loading = $state(false);
   let loadError = $state('');
-  let data = $state<DashboardData>({ connectors: [], services: [], routes: [], records: [], outlet: {} });
+  let data = $state<DashboardData>({ connectors: [], categories: [], services: [], routes: [], records: [], outlet: {} });
   // 실패 요청을 주소로 거를 때 고르는 공개 주소입니다.
   const publicAddresses = $derived([...new Set(data.routes.map((route) => route.hostname))].sort());
   let statusRefreshPromise: Promise<void> | null = null;
@@ -61,11 +61,12 @@
   function refreshConnectorStatus(): Promise<void> {
     if (statusRefreshPromise) return statusRefreshPromise;
     statusRefreshPromise = (async () => {
-      const response = await api<{ connectors: Connector[] }>('/api/v1/connectors');
+      const response = await api<{ connectors: Connector[]; categories?: ConnectorCategory[] }>('/api/v1/connectors');
       const connectors = new Map(response.connectors.map((connector) => [connector.id, connector]));
       data = {
         ...data,
         connectors: response.connectors,
+        categories: response.categories ?? [],
         records: data.records.map((record) => ({ ...record, connector: connectors.get(record.connector.id) || record.connector })),
       };
     })().finally(() => { statusRefreshPromise = null; });
@@ -89,7 +90,7 @@
     loadError = '';
     try {
       const [connectorResponse, outlet] = await Promise.all([
-        api<{ connectors: Connector[] }>('/api/v1/connectors'),
+        api<{ connectors: Connector[]; categories?: ConnectorCategory[] }>('/api/v1/connectors'),
         api<Outlet>('/api/v1/outlet'),
       ]);
       const groups = await Promise.all(connectorResponse.connectors.map(async (connector) => {
@@ -103,6 +104,7 @@
       outletState.domains = outlet.domains?.length ? outlet.domains : outlet.domain ? [outlet.domain] : [];
       data = {
         connectors: connectorResponse.connectors,
+        categories: connectorResponse.categories ?? [],
         services: records.map((record) => record.service),
         routes: records.flatMap((record) => record.routes),
         records,

@@ -44,11 +44,14 @@ type Connector struct {
 	Name string `json:"name"`
 	// DisplayName is what the dashboard shows. Name stays fixed because the
 	// Connector enrolls with it and the install command uses it.
-	DisplayName string    `json:"display_name"`
-	Description string    `json:"description"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
-	LastSeen    string    `json:"last_seen,omitempty"`
+	DisplayName string `json:"display_name"`
+	Description string `json:"description"`
+	// CategoryID is the folder the dashboard files the Connector under, or
+	// empty when it has none.
+	CategoryID string    `json:"category_id"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeen   string    `json:"last_seen,omitempty"`
 	// Version is the release the Connector reported in its last heartbeat;
 	// the Outlet fills it, and it isn't stored here.
 	Version string `json:"version,omitempty"`
@@ -60,6 +63,12 @@ func (d *Database) CreateConnector(ctx context.Context, name string) (Connector,
 
 // CreateDescribedConnector creates a draft Connector with an optional note.
 func (d *Database) CreateDescribedConnector(ctx context.Context, name, description string) (Connector, error) {
+	return d.CreateConnectorIn(ctx, name, description, "")
+}
+
+// CreateConnectorIn creates a draft Connector with an optional note, filed
+// under a category unless categoryID is empty.
+func (d *Database) CreateConnectorIn(ctx context.Context, name, description, categoryID string) (Connector, error) {
 	if !validation.Label(name) {
 		return Connector{}, ErrInvalidConnector
 	}
@@ -72,15 +81,25 @@ func (d *Database) CreateDescribedConnector(ctx context.Context, name, descripti
 		return Connector{}, err
 	}
 	now := time.Now().UTC()
-	c := Connector{ID: id, Name: name, Description: description, Status: "draft", CreatedAt: now}
-	_, err = d.db.ExecContext(ctx, "INSERT INTO connectors(id, name, description, status, created_at) VALUES (?, ?, ?, ?, ?)", c.ID, c.Name, c.Description, c.Status, c.CreatedAt.Format(time.RFC3339Nano))
-	if isDuplicate(err) {
-		return Connector{}, ErrConnectorExists
-	}
+	c := Connector{ID: id, Name: name, Description: description, CategoryID: categoryID, Status: "draft", CreatedAt: now}
+	err = d.changeRouting(ctx, func(tx *sql.Tx) error {
+		if categoryID != "" {
+			if err := requireCategory(ctx, tx, categoryID); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO connectors(id, name, description, category_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?)", c.ID, c.Name, c.Description, nullable(c.CategoryID), c.Status, c.CreatedAt.Format(time.RFC3339Nano))
+		switch {
+		case isDuplicate(err):
+			return ErrConnectorExists
+		case constraintFailed(err, sqliteForeignKey):
+			return ErrCategoryNotFound
+		}
+		return err
+	})
 	if err != nil {
 		return Connector{}, err
 	}
-	d.routingChanged()
 	return c, nil
 }
 
@@ -185,7 +204,7 @@ func (d *Database) ListConnectors(ctx context.Context) ([]Connector, error) {
 }
 
 func (d *Database) loadConnectors(ctx context.Context) ([]Connector, error) {
-	rows, err := d.db.QueryContext(ctx, "SELECT id, name, display_name, description, status, created_at FROM connectors WHERE revoked_at IS NULL ORDER BY created_at DESC")
+	rows, err := d.db.QueryContext(ctx, "SELECT id, name, display_name, description, COALESCE(category_id, ''), status, created_at FROM connectors WHERE revoked_at IS NULL ORDER BY created_at DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +213,7 @@ func (d *Database) loadConnectors(ctx context.Context) ([]Connector, error) {
 	for rows.Next() {
 		var c Connector
 		var created string
-		if err := rows.Scan(&c.ID, &c.Name, &c.DisplayName, &c.Description, &c.Status, &created); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.DisplayName, &c.Description, &c.CategoryID, &c.Status, &created); err != nil {
 			return nil, err
 		}
 		if c.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {

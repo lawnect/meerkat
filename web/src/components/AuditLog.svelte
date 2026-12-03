@@ -38,7 +38,7 @@
     local: 'Local port',
     actions: {
       'session.login': 'Signed in', 'session.login_failed': 'Sign-in failed', 'session.second_factor': 'Passed two-step verification', 'session.second_factor_failed': 'Two-step verification failed', 'session.logout': 'Signed out', 'setup.admin_create': 'Created administrator', 'setup.admin_recover': 'Recovered administrator access',
-      'connector.create': 'Created tunnel', 'connector.delete': 'Deleted tunnel', 'connector.rename': 'Renamed tunnel', 'connector.describe': 'Changed tunnel description', 'connector.token_issue': 'Issued tunnel token', 'connector.token_reset': 'Replaced tunnel token', 'connector.enroll': 'Tunnel connected for the first time', 'connector.enroll_failed': 'Tunnel connection refused',
+      'connector.create': 'Created tunnel', 'connector.delete': 'Deleted tunnel', 'connector.rename': 'Renamed tunnel', 'connector.describe': 'Changed tunnel description', 'connector.categorize': 'Changed tunnel category', 'connector_category.create': 'Created tunnel category', 'connector_category.rename': 'Renamed tunnel category', 'connector_category.delete': 'Deleted tunnel category', 'connector.token_issue': 'Issued tunnel token', 'connector.token_reset': 'Replaced tunnel token', 'connector.enroll': 'Tunnel connected for the first time', 'connector.enroll_failed': 'Tunnel connection refused',
       'service.create': 'Added service', 'service.update': 'Changed service target', 'service.delete': 'Deleted service',
       'route.create': 'Added public address', 'route.delete': 'Deleted public address', 'address.update': 'Changed shared address',
       'domain.set': 'Set primary domain', 'domain.add': 'Added domain', 'domain.remove': 'Deleted domain', 'domain.mode': 'Changed DNS records mode',
@@ -64,7 +64,7 @@
     local: '로컬 포트',
     actions: {
       'session.login': '로그인', 'session.login_failed': '로그인 실패', 'session.second_factor': '2단계 인증 성공', 'session.second_factor_failed': '2단계 인증 실패', 'session.logout': '로그아웃', 'setup.admin_create': '관리자 생성', 'setup.admin_recover': '관리자 접근 복구',
-      'connector.create': '터널 생성', 'connector.delete': '터널 삭제', 'connector.rename': '터널 이름 변경', 'connector.describe': '터널 설명 변경', 'connector.token_issue': '터널 토큰 발급', 'connector.token_reset': '터널 토큰 재발급', 'connector.enroll': '터널 최초 연결', 'connector.enroll_failed': '터널 연결 거부',
+      'connector.create': '터널 생성', 'connector.delete': '터널 삭제', 'connector.rename': '터널 이름 변경', 'connector.describe': '터널 설명 변경', 'connector.categorize': '터널 카테고리 변경', 'connector_category.create': '터널 카테고리 생성', 'connector_category.rename': '터널 카테고리 이름 변경', 'connector_category.delete': '터널 카테고리 삭제', 'connector.token_issue': '터널 토큰 발급', 'connector.token_reset': '터널 토큰 재발급', 'connector.enroll': '터널 최초 연결', 'connector.enroll_failed': '터널 연결 거부',
       'service.create': '서비스 추가', 'service.update': '서비스 대상 변경', 'service.delete': '서비스 삭제',
       'route.create': '공개 주소 추가', 'route.delete': '공개 주소 삭제', 'address.update': '주소 공유 설정 변경',
       'domain.set': '대표 도메인 설정', 'domain.add': '도메인 추가', 'domain.remove': '도메인 삭제', 'domain.mode': 'DNS 방식 변경',

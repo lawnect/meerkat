@@ -157,6 +157,9 @@ func (s *Store) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/connectors", s.createConnector)
 	mux.HandleFunc("PATCH /api/v1/connectors/{id}", s.updateConnector)
 	mux.HandleFunc("DELETE /api/v1/connectors/{id}", s.deleteConnector)
+	mux.HandleFunc("POST /api/v1/connector-categories", s.createCategory)
+	mux.HandleFunc("PATCH /api/v1/connector-categories/{id}", s.renameCategory)
+	mux.HandleFunc("DELETE /api/v1/connector-categories/{id}", s.deleteCategory)
 	mux.HandleFunc("GET /api/v1/connectors/{id}/services", s.listServices)
 	mux.HandleFunc("POST /api/v1/connectors/{id}/services", s.createService)
 	mux.HandleFunc("PATCH /api/v1/connectors/{id}/services/{service_id}", s.updateServiceTarget)
@@ -1419,6 +1422,11 @@ func (s *Store) list(w http.ResponseWriter, r *http.Request) {
 			fail(w, r, 503, "persistence_failed")
 			return
 		}
+		categories, err := s.control.ListConnectorCategories(r.Context())
+		if err != nil {
+			fail(w, r, 503, "persistence_failed")
+			return
+		}
 		s.mu.Lock()
 		for i := range connectors {
 			if record, ok := s.managed[connectors[i].ID]; ok {
@@ -1434,7 +1442,7 @@ func (s *Store) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.mu.Unlock()
-		reply(w, 200, map[string]any{"connectors": connectors})
+		reply(w, 200, map[string]any{"connectors": connectors, "categories": categories})
 		return
 	}
 	s.mu.Lock()
@@ -1694,16 +1702,19 @@ func (s *Store) probePortUsed(port int, extra map[string]string) bool {
 type connectorRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	CategoryID  string `json:"category_id,omitempty"`
 }
 
 // connectorUpdateRequest changes dashboard-only fields; omitted fields stay.
 type connectorUpdateRequest struct {
 	Description *string `json:"description,omitempty"`
 	DisplayName *string `json:"display_name,omitempty"`
+	// CategoryID files the Connector under a category; "" takes it out.
+	CategoryID *string `json:"category_id,omitempty"`
 }
 
-// updateConnector changes the administrator's note on a Connector. The note
-// is never sent to the Connector itself.
+// updateConnector changes the administrator's note, dashboard name or
+// category of a Connector. None of them is sent to the Connector itself.
 func (s *Store) updateConnector(w http.ResponseWriter, r *http.Request) {
 	if !s.admin(w, r) {
 		return
@@ -1716,20 +1727,48 @@ func (s *Store) updateConnector(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.Description == nil && req.DisplayName == nil {
+	if req.Description == nil && req.DisplayName == nil && req.CategoryID == nil {
 		fail(w, r, 400, "invalid_request")
 		return
 	}
 	id := r.PathValue("id")
-	// A description that would be refused is refused before the name
-	// changes, so a request takes effect whole or not at all.
+	// Whatever would be refused is refused before anything changes, so a
+	// request takes effect whole or not at all.
 	if req.Description != nil {
 		if _, ok := control.NormalizeDescription(*req.Description); !ok {
 			fail(w, r, 400, "invalid_description")
 			return
 		}
 	}
+	if req.DisplayName != nil {
+		if _, ok := control.NormalizeDisplayName(*req.DisplayName); !ok {
+			fail(w, r, 400, "invalid_display_name")
+			return
+		}
+	}
+	var categoryName string
+	if req.CategoryID != nil && *req.CategoryID != "" {
+		category, found, err := s.category(r.Context(), *req.CategoryID)
+		if err != nil {
+			fail(w, r, 503, "persistence_failed")
+			return
+		}
+		if !found {
+			fail(w, r, 404, "category_not_found")
+			return
+		}
+		categoryName = category.Name
+	}
 	result := map[string]string{"id": id}
+	// The category goes first: it is the one write that can still fail for
+	// a reason checked above, if the category is deleted in the meantime.
+	if req.CategoryID != nil {
+		if !s.connectorUpdateOK(w, r, s.control.SetConnectorCategory(r.Context(), id, *req.CategoryID)) {
+			return
+		}
+		s.audited(r, "connector.categorize", "connector", id, map[string]any{"category_id": *req.CategoryID, "category": categoryName})
+		result["category_id"] = *req.CategoryID
+	}
 	if req.DisplayName != nil {
 		name, err := s.control.SetConnectorDisplayName(r.Context(), id, *req.DisplayName)
 		if !s.connectorUpdateOK(w, r, err) {
@@ -1757,6 +1796,8 @@ func (s *Store) connectorUpdateOK(w http.ResponseWriter, r *http.Request, err er
 		fail(w, r, 400, "invalid_display_name")
 	case errors.Is(err, control.ErrConnectorNotFound):
 		fail(w, r, 404, "connector_not_found")
+	case errors.Is(err, control.ErrCategoryNotFound):
+		fail(w, r, 404, "category_not_found")
 	case err != nil:
 		fail(w, r, 503, "persistence_failed")
 	default:
@@ -1777,9 +1818,13 @@ func (s *Store) createConnector(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, "name") {
 		return
 	}
-	connector, err := s.control.CreateDescribedConnector(r.Context(), req.Name, req.Description)
+	connector, err := s.control.CreateConnectorIn(r.Context(), req.Name, req.Description, req.CategoryID)
 	if errors.Is(err, control.ErrInvalidDescription) {
 		fail(w, r, 400, "invalid_description")
+		return
+	}
+	if errors.Is(err, control.ErrCategoryNotFound) {
+		fail(w, r, 404, "category_not_found")
 		return
 	}
 	if errors.Is(err, control.ErrConnectorExists) {
@@ -1790,7 +1835,11 @@ func (s *Store) createConnector(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "invalid_connector")
 		return
 	}
-	s.audited(r, "connector.create", "connector", connector.ID, map[string]any{"name": connector.Name})
+	detail := map[string]any{"name": connector.Name}
+	if connector.CategoryID != "" {
+		detail["category_id"] = connector.CategoryID
+	}
+	s.audited(r, "connector.create", "connector", connector.ID, detail)
 	reply(w, 201, connector)
 }
 
