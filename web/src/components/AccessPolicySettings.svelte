@@ -112,6 +112,7 @@
     ipTooMany: 'Choose up to 20 tags and 50 IPs or CIDR ranges for a condition.',
     needsToken: 'Choose at least one token.',
     noTokens: 'Create one under Access tokens first.',
+    tokenNote: 'Issued under Access tokens, sent in the X-Meerkat-Access-Token header',
     strictPaths: 'Enter bypass paths, and paths a "not" condition leaves out, as the app gets them: without \\, //, or segments that are . or .. or end in a dot or space.',
     who: 'Who can access',
     everyone: 'Everyone with access SSO',
@@ -212,6 +213,7 @@
     ipTooMany: '조건마다 태그는 최대 20개, IP·CIDR은 최대 50개까지 지정할 수 있습니다.',
     needsToken: '토큰을 하나 이상 선택하십시오.',
     noTokens: '접근 토큰에서 먼저 생성하십시오.',
+    tokenNote: '토큰은 접근 토큰에서 발급, X-Meerkat-Access-Token 헤더로 전송',
     strictPaths: '우회 경로와 부정 조건의 제외 경로는 앱이 받는 경로 그대로 입력하십시오. \\, //, . 또는 .. 조각, 점이나 공백으로 끝나는 조각은 사용할 수 없습니다.',
     who: '접근 허용 대상',
     everyone: '접근 보호 SSO 사용자 전체',
@@ -995,6 +997,8 @@
                         <Field.Description>{t().regexNote}</Field.Description>
                       {:else if row.field === 'method'}
                         <Field.Description>{t().headNote}</Field.Description>
+                      {:else if row.field === 'token' && (tokens?.length || operator !== 'in')}
+                        <Field.Description>{t().tokenNote}</Field.Description>
                       {/if}
                     </div>
                   {/each}
