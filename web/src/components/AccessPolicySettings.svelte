@@ -20,8 +20,10 @@
   import * as Tooltip from '$lib/components/ui/tooltip/index.js';
   import { toast } from 'svelte-sonner';
   import { api, errorMessage } from '../api';
+  import { hostCovers, coversAny } from '../hostPattern';
   import { intlLocale, translations } from '../i18n.svelte';
-  import { Add12, Copy, Dismiss, ReOrder, Shield20, Warning, Warning12 } from '../icons';
+  import { Add12, ArrowRight12, Copy, Dismiss, ReOrder, Shield20, Warning, Warning12 } from '../icons';
+  import { pageHref } from '../navigation';
   import { isIpRange, splitScope, tagSuggestions, unknownTags } from '../ipScope.svelte';
   import { accessMethods, type AccessAction, type AccessCondition, type AccessConditionField, type AccessPoliciesView, type AccessPolicy, type AccessToken, type BlockOperator, type IpTagUse } from '../types';
   import AddressSelect from './AddressSelect.svelte';
@@ -37,7 +39,9 @@
   // tokens는 접근 토큰 목록(알 수 없으면 null)으로, 토큰 조건에서 토큰을 고르고 이름을 보여 주는 데 씁니다.
   // ipTags는 IP 주소록의 태그(알 수 없으면 null)로, 접속 IP 조건에서 태그를 제안하고 없는 태그를 저장 전에 알리는 데 씁니다.
   // onsaved는 정책을 서버에 저장할 때마다(스위치, 순서 변경, 대화상자의 저장·삭제 포함) 부릅니다.
-  let { providerEnabled = null, tokens = null, ipTags = null, onsaved }: { providerEnabled?: boolean | null; tokens?: AccessToken[] | null; ipTags?: IpTagUse[] | null; onsaved?: () => void } = $props();
+  // scope를 주면(터널 상세의 접근 보호 탭) 그 주소 중 하나라도 덮는 정책만 보여 주고, 새 정책의 주소를 scope로 채웁니다.
+  // 순서는 전체 정책의 순서 그대로이며 번호도 전체에서의 자리입니다. 저장은 언제나 전체 목록을 보냅니다.
+  let { providerEnabled = null, tokens = null, ipTags = null, scope = null, onsaved }: { providerEnabled?: boolean | null; tokens?: AccessToken[] | null; ipTags?: IpTagUse[] | null; scope?: string[] | null; onsaved?: () => void } = $props();
 
   const t = translations({
     title: 'Access policies',
@@ -71,6 +75,10 @@
     unprotectedTip: 'No other policy applies to requests that don\'t meet this policy\'s client IP or access token conditions. Those requests reach the service without access protection.',
     booksDamaged: 'The IP address book could not be read, so tags cannot be used. Register the addresses again on the IP address book tab.',
     noPolicies: 'No access policies',
+    scopedTip: 'Shows the policies that cover this tunnel\'s addresses, numbered by their place among all policies. Changing a policy that also covers other addresses changes it there too.',
+    allPolicies: 'All policies',
+    noScopedPolicies: 'No policies cover this tunnel\'s addresses',
+    noScopedPoliciesHint: 'Requests reach the service without access protection.',
     addTitle: 'Add policy',
     editTitle: 'Edit policy',
     policyName: 'Policy name',
@@ -167,6 +175,10 @@
     unprotectedTip: '이 정책의 접속 IP·접근 토큰 조건에 맞지 않는 요청에 적용되는 다른 정책이 없습니다. 해당 요청은 접근 보호 없이 서비스로 전달됩니다.',
     booksDamaged: 'IP 주소록을 읽을 수 없어 태그를 사용할 수 없습니다. IP 주소록 탭에서 주소를 다시 등록하십시오.',
     noPolicies: '접근 정책이 없습니다',
+    scopedTip: '이 터널의 주소에 적용되는 정책만 표시하며, 번호는 전체 정책에서의 순서입니다. 다른 주소에도 적용되는 정책을 수정하면 해당 주소에도 함께 반영됩니다.',
+    allPolicies: '전체 정책',
+    noScopedPolicies: '이 터널의 주소에 적용된 접근 정책이 없습니다',
+    noScopedPoliciesHint: '요청은 접근 보호 없이 서비스로 전달됩니다.',
     addTitle: '정책 추가',
     editTitle: '정책 편집',
     policyName: '정책 이름',
@@ -296,7 +308,6 @@
 
   // 서버의 shadows와 같은 판단(보수적으로, 확실할 때만): 앞선 활성화된 정책이 이 정책의 주소를 모두 덮고, 앞선 정책의 조건마다
   // 항상 성립하거나 이 정책의 어떤 조건이 성립할 때 반드시 성립하면, 이 정책은 적용될 일이 없습니다.
-  const hostCovers = (pattern: string, host: string): boolean => pattern === host || (pattern.startsWith('*.') && host.endsWith(pattern.slice(1)));
   // 같은 주소, 와일드카드가 덮는 주소, 서로 겹치는 와일드카드는 같은 요청을 받을 수 있습니다.
   const hostsOverlap = (a: string, b: string): boolean =>
     hostCovers(a, b) || hostCovers(b, a) || (a.startsWith('*.') && b.startsWith('*.') && (a.endsWith(b.slice(1)) || b.endsWith(a.slice(1))));
@@ -434,6 +445,15 @@
     });
     return out;
   });
+  // 보여 줄 정책: scope가 없으면 전체, 있으면 그 주소를 덮는 정책입니다. 행의 index는 전체 목록에서의 자리입니다.
+  const shown = (policy: AccessPolicy): boolean => !scope || coversAny(policy.hosts, scope);
+  const shownCount = $derived((policies ?? []).filter(shown).length);
+  // ↑ ↓ 키는 보이는 정책 중 바로 위·아래 정책의 자리로 옮깁니다. 없으면 -1입니다.
+  const neighbor = (index: number, step: -1 | 1): number => {
+    const list = policies ?? [];
+    for (let at = index + step; at >= 0 && at < list.length; at += step) if (shown(list[at])) return at;
+    return -1;
+  };
   let addresses = $state<string[]>([]);
   let damaged = $state(false);
   let loadError = $state('');
@@ -547,7 +567,7 @@
       name: policy?.name ?? '',
       enabled: policy?.enabled ?? true,
       action: policy?.action ?? 'allow',
-      hosts: policy ? policy.hosts.map((host) => newHost(host)) : [newHost()],
+      hosts: policy ? policy.hosts.map((host) => newHost(host)) : scope?.length ? scope.slice(0, maxHosts).map((host) => newHost(host)) : [newHost()],
       rows: policy ? policy.conditions.map((condition) => newRow(condition)) : [],
       everyone: policy?.allow_everyone ?? false,
       users: policy ? [...policy.allowed_users] : [],
@@ -711,9 +731,10 @@
 
 <Card.Root size="sm" role="region" aria-labelledby="access-policies-title">
   <Card.Header>
-    <Card.Title id="access-policies-title" class="flex items-center gap-1">{t().title}<InfoTooltip id="access-policies-tip" label={t().title} description={t().tip} /></Card.Title>
+    <Card.Title id="access-policies-title" class="flex items-center gap-1">{t().title}<InfoTooltip id="access-policies-tip" label={t().title} description={scope ? `${t().tip} ${t().scopedTip}` : t().tip} /></Card.Title>
     {#if policies}
-      <Card.Action>
+      <Card.Action class="flex items-center gap-2">
+        {#if scope}<Button variant="ghost" size="sm" href={pageHref('access')}>{t().allPolicies}<ArrowRight12 aria-hidden="true" /></Button>{/if}
         <Button variant="outline" size="sm" disabled={policies.length >= maxPolicies} onclick={() => openPolicy()}><Add12 aria-hidden="true" />{t().add}</Button>
       </Card.Action>
     {/if}
@@ -733,7 +754,7 @@
       {/if}
       {#if providerEnabled === false}<Alert.Root><Warning aria-hidden="true" /><Alert.Description class="break-keep">{t().providerOff}</Alert.Description></Alert.Root>{/if}
       {#if error}<Alert.Root variant="destructive"><Warning aria-hidden="true" /><Alert.Description>{error}</Alert.Description></Alert.Root>{/if}
-      {#if policies.length}
+      {#if shownCount}
         <div class="overflow-x-auto border">
           <Table.Root>
             <Table.Header class="bg-muted">
@@ -747,6 +768,7 @@
             </Table.Header>
             <Table.Body>
               {#each policies as policy, index (policy.id)}
+                {#if shown(policy)}
                 {@const entries = allowedEntries(policy)}
                 <!-- 손잡이로 끌어 다른 행에 놓으면 그 행 자리로 옮깁니다. 표 본문은 마지막 행의 테두리를 지우므로 아래 표시선은 !로 남깁니다. -->
                 <Table.Row
@@ -781,7 +803,7 @@
                         onkeydown={(event: KeyboardEvent) => {
                           if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
                             event.preventDefault();
-                            void move(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+                            void move(index, neighbor(index, event.key === 'ArrowUp' ? -1 : 1));
                           }
                         }}
                       />
@@ -843,6 +865,7 @@
                     </span>
                   </Table.Cell>
                 </Table.Row>
+                {/if}
               {/each}
             </Table.Body>
           </Table.Root>
@@ -851,7 +874,8 @@
         <Empty.Root class="border border-dashed">
           <Empty.Header>
             <Empty.Media variant="icon"><Shield20 class="size-5" aria-hidden="true" /></Empty.Media>
-            <Empty.Title>{t().noPolicies}</Empty.Title>
+            <Empty.Title>{scope ? t().noScopedPolicies : t().noPolicies}</Empty.Title>
+            {#if scope}<Empty.Description>{t().noScopedPoliciesHint}</Empty.Description>{/if}
           </Empty.Header>
         </Empty.Root>
       {/if}

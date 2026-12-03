@@ -18,6 +18,7 @@
   import * as Table from '$lib/components/ui/table/index.js';
   import { toast } from 'svelte-sonner';
   import { api, errorMessage } from '../api';
+  import { coversAny } from '../hostPattern';
   import { intlLocale, translations } from '../i18n.svelte';
   import { Add12, Dismiss, Key20, Warning } from '../icons';
   import type { AccessToken, AccessTokenInput, AccessTokensView, CreatedAccessToken } from '../types';
@@ -31,7 +32,8 @@
   // 토큰은 이용 범위(적용 주소, 허용 IP 대역) 안에서만 통하며, 범위와 이름은 행을 눌러 열리는 편집 대화상자에서 바꿉니다. 토큰 값은 바뀌지 않습니다.
   // 토큰 값은 만든 직후 대화상자에만 한 번 보여 주고, 대화상자가 닫히면 지웁니다. 서버에도 값은 남지 않아 다시 볼 수 없습니다.
   // tokens는 접근 토큰 목록(불러오기 전에는 null)으로, 만들거나 고치거나 지울 때마다 갱신해 접근 정책 카드가 토큰 조건의 토큰을 고르게 합니다.
-  let { tokens = $bindable(null) }: { tokens?: AccessToken[] | null } = $props();
+  // scope를 주면(터널 상세의 접근 보호 탭) 그 주소 중 하나라도 덮는 토큰만 보여 주고, 새 토큰의 주소를 scope로 채웁니다. tokens는 그래도 전체 목록입니다.
+  let { tokens = $bindable(null), scope = null }: { tokens?: AccessToken[] | null; scope?: string[] | null } = $props();
 
   const t = translations({
     title: 'Access tokens',
@@ -46,6 +48,7 @@
     never: 'No expiry',
     expired: 'Expired',
     noTokens: 'No access tokens',
+    noScopedTokens: 'No tokens work on this tunnel\'s addresses',
     createTitle: 'Create token',
     editTitle: 'Edit token',
     tokenName: 'Token name',
@@ -95,6 +98,7 @@
     never: '만료 없음',
     expired: '만료됨',
     noTokens: '접근 토큰이 없습니다',
+    noScopedTokens: '이 터널의 주소에 쓸 수 있는 접근 토큰이 없습니다',
     createTitle: '토큰 생성',
     editTitle: '토큰 편집',
     tokenName: '토큰 이름',
@@ -154,6 +158,7 @@
   const newHost = (value = ''): HostRow => ({ key: nextKey++, value });
 
   let addresses = $state<string[]>([]);
+  const shownTokens = $derived((tokens ?? []).filter((token) => !scope || coversAny(token.hosts, scope)));
   let loadError = $state('');
   let busy = $state(false);
 
@@ -185,7 +190,7 @@
   });
 
   function openCreate(): void {
-    form = { name: '', hosts: [newHost()], scope: 'any', ranges: [], days: '90' };
+    form = { name: '', hosts: scope?.length ? scope.slice(0, maxHosts).map((host) => newHost(host)) : [newHost()], scope: 'any', ranges: [], days: '90' };
     formError = '';
     rangeMissing = false;
     createdValue = '';
@@ -377,7 +382,7 @@
       <Alert.Root variant="destructive"><Warning aria-hidden="true" /><Alert.Description class="break-keep">{loadError}</Alert.Description></Alert.Root>
     {:else if !tokens}
       <Skeleton class="h-24 w-full" />
-    {:else if tokens.length}
+    {:else if shownTokens.length}
       <div class="overflow-x-auto border">
         <Table.Root>
           <Table.Header class="bg-muted">
@@ -389,7 +394,7 @@
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {#each tokens as token (token.id)}
+            {#each shownTokens as token (token.id)}
               <Table.Row class="relative cursor-pointer">
                 <Table.Cell class="pl-4">
                   <button type="button" class="block max-w-40 truncate text-left text-sm font-medium outline-none after:absolute after:inset-0 text-link focus-visible:ring-3 focus-visible:ring-ring/50 sm:max-w-56" onclick={() => openEdit(token)}>{token.name}</button>
@@ -426,7 +431,7 @@
       <Empty.Root class="border border-dashed">
         <Empty.Header>
           <Empty.Media variant="icon"><Key20 class="size-5" aria-hidden="true" /></Empty.Media>
-          <Empty.Title>{t().noTokens}</Empty.Title>
+          <Empty.Title>{scope ? t().noScopedTokens : t().noTokens}</Empty.Title>
         </Empty.Header>
       </Empty.Root>
     {/if}

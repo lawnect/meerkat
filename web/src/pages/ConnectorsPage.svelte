@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Add, ArrowReset20, ArrowRight, ArrowSync, ArrowTrending12, Box, Checkmark, Code, Copy, Cube20, Delete, Globe12, Grid, Home12, Info, Key, NumberSymbol, PlugConnected20, Search, Search20, Storage, Tag, TextBulletListLtr, Warning } from '../icons';
+  import { Add, ArrowReset20, ArrowRight, ArrowSync, ArrowTrending12, Box, Checkmark, Code, Copy, Cube20, Delete, Globe12, Grid, Home12, Info, Key, NumberSymbol, PlugConnected20, Search, Search20, Shield12, Storage, Tag, TextBulletListLtr, Warning } from '../icons';
   import { onMount } from 'svelte';
   import { type FilterFn, createColumnHelper, createTable, renderComponent, renderSnippet } from '@tanstack/svelte-table';
   import DataTable from '../components/data-table/DataTable.svelte';
@@ -40,6 +40,7 @@
   import StatCard from '../components/StatCard.svelte';
   import Status from '../components/Status.svelte';
   import TruncateText from '../components/TruncateText.svelte';
+  import TunnelAccess from '../components/TunnelAccess.svelte';
   import TunnelPreview from '../components/TunnelPreview.svelte';
   import UsageChart from '../components/UsageChart.svelte';
   import VersionBadge from '../components/VersionBadge.svelte';
@@ -84,6 +85,7 @@
     tabOverview: 'Overview',
     tabUsage: 'Usage',
     tabRoutes: 'Routes',
+    tabAccess: 'Access protection',
     infoTitle: 'Details',
     services: 'Services',
     publicAddresses: 'Public addresses',
@@ -255,6 +257,7 @@
     tabOverview: '개요',
     tabUsage: '사용량',
     tabRoutes: '경로',
+    tabAccess: '접근 보호',
     infoTitle: '기본 정보',
     services: '서비스',
     publicAddresses: '공개 주소',
@@ -392,7 +395,7 @@
   });
 
   type ViewMode = 'cards' | 'table';
-  type DetailTab = 'overview' | 'usage' | 'routes';
+  type DetailTab = 'overview' | 'usage' | 'routes' | 'access';
   type ConnectionFilter = 'all' | 'connected' | 'pending' | 'problem';
   type UsagePeriod = 24 | 168 | 720;
   const viewStorageKey = 'meerkat:tunnel-view';
@@ -422,7 +425,7 @@
   let servicePort = $state('');
   let serviceBusy = $state(false);
   // 화면 상태(탭·기간·서비스·보기 방식)는 주소 query가 단일 출처입니다: ?tab=routes&period=7d&service=…&view=table
-  const detailTab = $derived(oneOf<DetailTab>('tab', ['overview', 'routes', 'usage'], 'overview'));
+  const detailTab = $derived(oneOf<DetailTab>('tab', ['overview', 'routes', 'access', 'usage'], 'overview'));
   const setDetailTab = (next: DetailTab): void => setParams({ tab: next }, { tab: 'overview' }, { push: true });
   let usage = $state<ConnectorUsage | null>(null);
   let usageConnectorId = '';
@@ -458,7 +461,8 @@
   const selectedRecords = $derived(data.records.filter((record) => record.connector.id === detailId));
   const selectedPaths = $derived(selectedRecords.flatMap((record) => record.routes.map((route) => ({ record, route }))));
   // 같은 터널의 여러 서비스가 공유하는 주소는 한 번만 셉니다.
-  const selectedAddressCount = $derived(new Set(selectedPaths.map((path) => path.route.hostname)).size);
+  const selectedHostnames = $derived([...new Set(selectedPaths.map((path) => path.route.hostname))]);
+  const selectedAddressCount = $derived(selectedHostnames.length);
   const usageRequests = $derived(usage?.hours.reduce((total, hour) => total + hour.requests, 0) ?? 0);
   const usageShares = $derived((usage?.services ?? []).filter((service) => service.requests > 0).map((service) => ({ label: service.name, value: service.requests })));
   const usagePeriodLabel = $derived(usagePeriod === 24 ? t().last24h : usagePeriod === 168 ? t().last7d : t().last30d);
@@ -1132,6 +1136,7 @@
         <Tabs.List aria-label={t().detailTabsAria}>
           <Tabs.Trigger value="overview"><Home12 class="size-3" aria-hidden="true" />{t().tabOverview}</Tabs.Trigger>
           <Tabs.Trigger value="routes"><Globe12 class="size-3" aria-hidden="true" />{t().tabRoutes}</Tabs.Trigger>
+          <Tabs.Trigger value="access"><Shield12 class="size-3" aria-hidden="true" />{t().tabAccess}</Tabs.Trigger>
           <Tabs.Trigger value="usage"><ArrowTrending12 class="size-3" aria-hidden="true" />{t().tabUsage}</Tabs.Trigger>
         </Tabs.List>
 
@@ -1324,6 +1329,13 @@
               </Empty.Header>
               <Empty.Content><Button variant="outline" onclick={() => setDetailTab('overview')}>{t().addServiceFromOverview}<ArrowRight aria-hidden="true" /></Button></Empty.Content>
             </Empty.Root>
+          {/if}
+        </Tabs.Content>
+
+        <!-- 접근 보호 탭은 정책·토큰을 서버에서 불러오므로 고른 때에만 그립니다. -->
+        <Tabs.Content value="access" class="grid min-w-0 gap-4">
+          {#if detailTab === 'access'}
+            <TunnelAccess hostnames={selectedHostnames} hasServices={selectedRecords.length > 0} onOpenTab={setDetailTab} />
           {/if}
         </Tabs.Content>
 
