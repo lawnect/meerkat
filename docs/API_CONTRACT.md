@@ -427,7 +427,7 @@ POST   https://<보호 주소>/.meerkat/access/logout
 - `sessions/revoke`는 세션 서명 키를 바꿔 모든 보호 주소의 세션을 끝낸다(`204`, `security.access_sessions_revoke`).
 
 **정책**
-- `GET`/`PUT /api/v1/security/access-policies`는 `{"policies": [...], "addresses": [공개 주소]}`이다(`GET`은 저장된 정책이 손상되었으면 `"damaged": true`를 더한다). 정책은 `{"id", "name", "enabled", "action", "hosts", "conditions", "allow_everyone", "allowed_users", "allowed_groups", "allow_admins"}`이고, 조건은 `{"field", "operator", "not", "values"}`이다.
+- `GET`/`PUT /api/v1/security/access-policies`는 `{"policies": [...], "addresses": [공개 주소], "revision": "..."}`이다(`GET`은 저장된 정책이 손상되었으면 `"damaged": true`를 더한다). `revision`은 이 목록을 가리키는 값이며 목록이 바뀔 때만 바뀐다. `PUT`에 받은 `revision`을 함께 보내면, 그사이 다른 곳에서 목록이 바뀐 경우 저장하지 않고 `409 access_policies_changed`를 반환한다. 보내지 않으면 확인하지 않는다. 정책은 `{"id", "name", "enabled", "action", "hosts", "conditions", "allow_everyone", "allowed_users", "allowed_groups", "allow_admins"}`이고, 조건은 `{"field", "operator", "not", "values"}`이다.
 - 정책은 목록 순서대로 확인하며, 주소가 맞고 조건이 모두 성립하는 처음 활성화된 정책 하나가 그 요청을 정한다. 조건이 없으면 주소의 모든 요청에 적용된다. 순서를 바꾸려면 목록을 그 순서로 저장한다.
 - `action`은 `allow`(로그인 후 허용 대상만, 생략 시 기본), `bypass`(로그인 없이 누구나), `block`(모두 `403`)이다. `bypass`·`block`은 허용 대상을 두지 않으며 저장할 때 비운다.
 - `hosts`는 하나 이상의 주소 또는 `*.도메인`이다.

@@ -69,6 +69,8 @@
     reorderTip: 'Drag, or press ↑ ↓',
     group: (n: number) => `Address group ${n}`,
     orderSaved: 'Order saved',
+    changedElsewhere: 'Policies were changed elsewhere. The current list is loaded; make your change again.',
+    reorderElsewhere: 'This would also reorder it against a policy for other addresses. Change the order under All policies.',
     neverApplies: 'Never applies',
     neverAppliesTip: 'An earlier policy covers this one\'s addresses and every request its conditions match.',
     unprotected: 'Other requests unprotected',
@@ -170,6 +172,8 @@
     reorderTip: '드래그 또는 ↑ ↓ 키로 이동',
     group: (n: number) => `주소 그룹 ${n}`,
     orderSaved: '순서가 저장되었습니다',
+    changedElsewhere: '다른 곳에서 정책이 변경되어 최신 목록을 불러왔습니다. 다시 변경하십시오.',
+    reorderElsewhere: '다른 주소에 적용되는 정책과의 순서도 바뀌므로 여기서는 옮길 수 없습니다. 전체 정책에서 순서를 변경하십시오.',
     neverApplies: '적용 안 됨',
     neverAppliesTip: '앞선 정책이 이 정책의 주소와 조건에 해당하는 모든 요청에 먼저 적용됩니다.',
     unprotected: '조건 외 요청 미보호',
@@ -265,7 +269,7 @@
   const choiceOf = (condition: AccessCondition): string => `${condition.not ? '!' : ''}${condition.operator}`;
   const operatorText = (field: AccessConditionField, choice: string): string => t().operators[field]?.[choice] ?? choice;
   const describe = (code: string): string =>
-    code === 'invalid_access_policies' ? t().invalid : code === 'ip_addresses_damaged' ? t().booksDamaged : code === 'access_policies_outdated' ? t().outdated : t().failed(code);
+    code === 'invalid_access_policies' ? t().invalid : code === 'ip_addresses_damaged' ? t().booksDamaged : code === 'access_policies_outdated' ? t().outdated : code === 'access_policies_changed' ? t().changedElsewhere : t().failed(code);
 
   // 대화상자의 줄은 지워도 입력 칸이 섞이지 않도록 고유한 key를 가집니다. choice는 연산자와 부정을 함께 담은 선택지입니다.
   type ConditionRow = { key: number; field: AccessConditionField; choice: string; values: string[] };
@@ -397,7 +401,10 @@
     if (!policy.enabled || policy.action === 'block' || !rows.length) return [];
     return policy.hosts.filter((host) => rows.some((row) => !list.some((other, at) => at !== index && takesFailures(other, host, policy, row))));
   };
-  const unprotected = (list: AccessPolicy[], index: number): boolean => unprotectedHosts(list, index).length > 0;
+  // 터널 화면(scope)에서는 이 터널의 주소에 해당하는 것만 봅니다. 다른 주소의 문제는 전체 정책에서 표시하고 해결합니다.
+  const leftoverHosts = (list: AccessPolicy[], index: number): string[] =>
+    unprotectedHosts(list, index).filter((host) => !scope || scope.some((own) => hostCovers(host, own)));
+  const unprotected = (list: AccessPolicy[], index: number): boolean => leftoverHosts(list, index).length > 0;
   // 정책 이름은 64자까지라, 덧붙인 이름이 넘치면 원래 이름을 줄입니다.
   const maxName = 64;
   const suffixed = (name: string, make: (name: string) => string): string => {
@@ -409,7 +416,7 @@
   // 처리하던 요청은 그대로 그 정책이 처리하고, 어떤 정책에도 해당하지 않아 보호 없이 전달되던 요청만 차단됩니다. 주소는 그런
   // 요청이 있던 주소만 담습니다.
   const withLeftoversBlocked = (list: AccessPolicy[], index: number): AccessPolicy[] => {
-    const hosts = unprotectedHosts(list, index);
+    const hosts = leftoverHosts(list, index);
     if (!hosts.length) return list;
     const policy = list[index];
     const block: AccessPolicy = {
@@ -482,7 +489,10 @@
     return row.values.find((value) => value.trim() !== '' && !value.trim().endsWith('/'))?.trim() ?? '';
   };
 
+  // 불러온 목록의 revision. 저장할 때 함께 보내, 그사이 다른 곳에서 바뀌었으면 서버가 거절합니다(409 access_policies_changed).
+  let revision = '';
   const adopt = (view: AccessPoliciesView) => {
+    revision = view.revision ?? '';
     policies = view.policies;
     addresses = view.addresses ?? [];
     damaged = view.damaged ?? false;
@@ -503,8 +513,14 @@
     }
   }
 
+  // 거절되면 최신 목록을 불러와 보여 준 뒤 오류를 그대로 던집니다. 그래서 호출한 쪽은 이 경우 예전 목록으로 되돌리지 않습니다.
   async function put(next: AccessPolicy[]): Promise<void> {
-    adopt(await api<AccessPoliciesView>('/api/v1/security/access-policies', { method: 'PUT', body: JSON.stringify({ policies: next }) }));
+    try {
+      adopt(await api<AccessPoliciesView>('/api/v1/security/access-policies', { method: 'PUT', body: JSON.stringify(revision ? { policies: next, revision } : { policies: next }) }));
+    } catch (cause) {
+      if (errorMessage(cause) === 'access_policies_changed') adopt(await api<AccessPoliciesView>('/api/v1/security/access-policies'));
+      throw cause;
+    }
     onsaved?.();
   }
 
@@ -517,8 +533,27 @@
   let overId = $state<string | null>(null);
   const dragIndex = $derived(dragId && policies ? policies.findIndex((policy) => policy.id === dragId) : -1);
 
-  // 정책을 from에서 to 자리로 옮겨 바로 저장합니다. 실패하면 원래 순서로 되돌립니다.
-  async function move(from: number, to: number): Promise<void> {
+  // 터널 화면에서 옮기는 정책이 숨겨진 정책을 건너뛸 때, 그 정책과 적용 주소가 겹치면 다른 주소에서 두 정책의 순서가 바뀝니다.
+  // from에서 to로 옮길 때 그런 정책을 건너뛰는지 봅니다(꺼진 정책도 다시 켜질 수 있어 함께 봅니다).
+  const crossesHidden = (list: AccessPolicy[], from: number, to: number): boolean => {
+    const moved = list[from];
+    const [first, last] = from < to ? [from + 1, to] : [to, from - 1];
+    return list.slice(first, last + 1).some((other) => !shown(other) && other.hosts.some((host) => moved.hosts.some((own) => hostsOverlap(host, own))));
+  };
+  // 보이는 순서를 바꿉니다. 바로 옆의 보이는 정책과 자리를 바꿀 때는 그 정책을 반대로 옮겨도 같으므로, 그쪽이 겹치는 정책을
+  // 건너뛰지 않으면 그렇게 합니다. 둘 다 건너뛰면 옮기지 않고 전체 정책에서 바꾸도록 안내합니다.
+  function reorder(from: number, to: number): void {
+    if (!policies || busy || from === to || to < 0 || to >= policies.length) return;
+    const list = policies;
+    if (!scope || !crossesHidden(list, from, to)) return void move(from, to);
+    const adjacent = list.slice(Math.min(from, to) + 1, Math.max(from, to)).every((other) => !shown(other));
+    if (adjacent && !crossesHidden(list, to, from)) return void move(to, from, list[from].id);
+    error = t().reorderElsewhere;
+  }
+
+  // 정책을 from에서 to 자리로 옮겨 바로 저장합니다. 실패하면 원래 순서로 되돌립니다. 끝나면 focusId(기본은 옮긴 정책)의
+  // 손잡이에 초점을 둡니다.
+  async function move(from: number, to: number, focusId?: string): Promise<void> {
     if (!policies || busy || from === to || to < 0 || to >= policies.length) return;
     const previous = $state.snapshot(policies);
     const next = [...previous];
@@ -531,13 +566,13 @@
       await put(next);
       toast.success(t().orderSaved);
     } catch (cause) {
-      policies = previous;
+      if (errorMessage(cause) !== 'access_policies_changed') policies = previous;
       error = describe(errorMessage(cause));
     } finally {
       busy = false;
     }
     await tick();
-    document.getElementById(`access-policy-handle-${moved.id}`)?.focus();
+    document.getElementById(`access-policy-handle-${focusId ?? moved.id}`)?.focus();
   }
 
   function drop(targetId: string): void {
@@ -545,7 +580,7 @@
     const from = policies.findIndex((policy) => policy.id === dragId);
     const to = policies.findIndex((policy) => policy.id === targetId);
     dragId = overId = null;
-    void move(from, to);
+    reorder(from, to);
   }
 
   async function toggle(policy: AccessPolicy, enabled: boolean): Promise<void> {
@@ -805,7 +840,7 @@
                         onkeydown={(event: KeyboardEvent) => {
                           if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
                             event.preventDefault();
-                            void move(index, neighbor(index, event.key === 'ArrowUp' ? -1 : 1));
+                            reorder(index, neighbor(index, event.key === 'ArrowUp' ? -1 : 1));
                           }
                         }}
                       />

@@ -1943,3 +1943,41 @@ func TestForgottenAccessTokenLetsNothingIn(t *testing.T) {
 		t.Fatal("a forgotten token still let a request in")
 	}
 }
+
+// A console left open can't undo changes saved since it loaded the list:
+// a PUT that names the list it changed is refused once that list is gone.
+func TestAccessPolicySaveRefusedWhenChangedSince(t *testing.T) {
+	f := newAccessFixture(t, control.AccessPolicy{Name: "first", Enabled: true, Hosts: []string{"app.example.com"}, Conditions: []control.AccessCondition{}, AllowedUsers: []string{"@corp.example.com"}})
+	h := f.store.Handler()
+	view := func(w *httptest.ResponseRecorder) accessPoliciesView {
+		t.Helper()
+		var v accessPoliciesView
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || w.Code != 200 || v.Revision == "" {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		return v
+	}
+	loaded := view(request(h, "GET", "/api/v1/security/access-policies", f.admin, nil))
+	if again := view(request(h, "GET", "/api/v1/security/access-policies", f.admin, nil)); again.Revision != loaded.Revision {
+		t.Fatalf("revision changed without a save: %s, %s", loaded.Revision, again.Revision)
+	}
+	policy := func(name string) map[string]any {
+		return map[string]any{"name": name, "enabled": true, "hosts": []string{"app.example.com"}, "conditions": []any{}, "allowed_users": []string{"@corp.example.com"}}
+	}
+	// Another console saves first.
+	saved := view(request(h, "PUT", "/api/v1/security/access-policies", f.admin, map[string]any{"policies": []any{policy("tightened")}, "revision": loaded.Revision}))
+	if saved.Revision == loaded.Revision {
+		t.Fatal("revision kept across a change")
+	}
+	// The one opened before it is refused, and the list stays.
+	w := request(h, "PUT", "/api/v1/security/access-policies", f.admin, map[string]any{"policies": []any{policy("first")}, "revision": loaded.Revision})
+	if w.Code != 409 || errorCode(t, w) != "access_policies_changed" {
+		t.Fatalf("stale save: %d %s", w.Code, w.Body.String())
+	}
+	if now := view(request(h, "GET", "/api/v1/security/access-policies", f.admin, nil)); now.Revision != saved.Revision || now.Policies[0].Name != "tightened" {
+		t.Fatalf("after a refused save: %+v", now)
+	}
+	// Sent with the current revision, or without one, it is saved.
+	view(request(h, "PUT", "/api/v1/security/access-policies", f.admin, map[string]any{"policies": []any{policy("second")}, "revision": saved.Revision}))
+	view(request(h, "PUT", "/api/v1/security/access-policies", f.admin, map[string]any{"policies": []any{policy("third")}}))
+}

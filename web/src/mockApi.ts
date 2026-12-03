@@ -400,7 +400,9 @@ let accessPolicies: AccessPolicy[] = [
   { id: 'vault-api', name: 'Vault API', enabled: true, action: 'bypass', hosts: ['vault.example.test'], conditions: [{ field: 'path', operator: 'starts_with', not: false, values: ['/v1/'] }, { field: 'method', operator: 'in', not: false, values: ['GET', 'POST'] }, { field: 'token', operator: 'in', not: false, values: ['deploybot'] }], allow_everyone: false, allowed_users: [], allowed_groups: [], allow_admins: false },
   { id: 'vault', name: 'Vault members', enabled: true, action: 'allow', hosts: ['vault.example.test'], conditions: [], allow_everyone: false, allowed_users: ['@example.test'], allowed_groups: [], allow_admins: true },
 ];
-const accessPoliciesResponse = (): AccessPoliciesView => structuredClone({ policies: accessPolicies, addresses: publicAddresses() });
+// 서버의 revision 대신 저장할 때마다 늘리는 번호를 씁니다.
+let accessPoliciesRevision = 1;
+const accessPoliciesResponse = (): AccessPoliciesView => structuredClone({ policies: accessPolicies, addresses: publicAddresses(), revision: String(accessPoliciesRevision) });
 // 접근 토큰 데모 상태. 값은 만들 때만 돌려줍니다.
 let accessTokens: Array<Omit<AccessToken, 'policies'>> = [
   { id: 'deploybot', name: 'Deploy bot', hosts: ['vault.example.test'], ranges: ['203.0.113.0/24'], created_at: '2026-10-20T03:00:00Z', expires_at: '', last_used_at: '2026-10-27T01:12:00Z' },
@@ -1668,8 +1670,9 @@ export async function mockApi(url: string, options: RequestInit = {}): Promise<u
   }
   if (path === '/api/v1/security/access-policies' && method === 'PUT') {
     // 실제 서버처럼 policies만 받고, 값은 공백 제거·소문자 변환(정규식 제외)·중복 제거 후 검사합니다.
-    const body = input as { policies?: unknown };
-    if (Object.keys(body).some((key) => key !== 'policies') || !Array.isArray(body.policies) || body.policies.length > 100) fail('invalid_access_policies');
+    const body = input as { policies?: unknown; revision?: unknown };
+    if (Object.keys(body).some((key) => key !== 'policies' && key !== 'revision') || !Array.isArray(body.policies) || body.policies.length > 100) fail('invalid_access_policies');
+    if (body.revision !== undefined && body.revision !== '' && body.revision !== String(accessPoliciesRevision)) fail('access_policies_changed');
     const entries = (value: unknown, fold: boolean, valid: (entry: string) => boolean): string[] => {
       if (!Array.isArray(value) || value.length > 200) fail('invalid_access_policies');
       const cleaned = value.map((item) => (typeof item === 'string' ? (fold ? item.trim().toLowerCase() : item.trim()) : ''));
@@ -1739,6 +1742,7 @@ export async function mockApi(url: string, options: RequestInit = {}): Promise<u
     if (new Set(ids).size !== ids.length) fail('invalid_access_policies');
     for (const policy of policies) if (!policy.id) policy.id = `p${Math.random().toString(36).slice(2, 10)}`;
     accessPolicies = policies;
+    accessPoliciesRevision += 1;
     return accessPoliciesResponse();
   }
   if (path === '/api/v1/security/second-factor' && method === 'PUT') {

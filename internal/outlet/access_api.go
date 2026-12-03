@@ -3,6 +3,8 @@ package outlet
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -158,6 +160,9 @@ type accessPoliciesView struct {
 	// Damaged says the saved policies failed the checks, so what they name
 	// is closed (see closedAccess) until they are saved again.
 	Damaged bool `json:"damaged,omitempty"`
+	// Revision names this list. A PUT that sends it is refused if the list
+	// changed since, so a console left open can't undo another's changes.
+	Revision string `json:"revision"`
 }
 
 func (s *Store) accessPoliciesView(ctx context.Context, policies control.AccessPolicies) (accessPoliciesView, error) {
@@ -165,7 +170,24 @@ func (s *Store) accessPoliciesView(ctx context.Context, policies control.AccessP
 	if err != nil {
 		return accessPoliciesView{}, err
 	}
-	return accessPoliciesView{Policies: policies.Policies, Addresses: routing.Hostnames()}, nil
+	return accessPoliciesView{Policies: policies.Policies, Addresses: routing.Hostnames(), Revision: policiesRevision(policies.Policies)}, nil
+}
+
+// policiesRevision is a digest of the list as GET shows it, so it changes
+// exactly when what an administrator saw would.
+func policiesRevision(policies []control.AccessPolicy) string {
+	raw, _ := json.Marshal(policies)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
+// currentPolicies are the saved policies as GET shows them.
+func (s *Store) currentPolicies(ctx context.Context) (control.AccessPolicies, error) {
+	policies, err := s.control.AccessPolicies(ctx)
+	if errors.Is(err, control.ErrStoredAccessPolicies) {
+		return policies.Readable(), nil
+	}
+	return policies, err
 }
 
 func (s *Store) getAccessPolicies(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +205,7 @@ func (s *Store) getAccessPolicies(w http.ResponseWriter, r *http.Request) {
 	if damaged {
 		policies = policies.Readable()
 	}
+	// The same list currentPolicies gives, so the revision matches.
 	view, err := s.accessPoliciesView(r.Context(), policies)
 	if err != nil {
 		fail(w, r, 503, "persistence_failed")
@@ -251,6 +274,8 @@ func (s *Store) putAccessPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Policies []policyBody `json:"policies"`
+		// Revision, when sent, is the list the change was made to.
+		Revision string `json:"revision"`
 	}
 	if !decodeLimited(w, r, &body, maxBlockRulesBody, "policies") {
 		return
@@ -264,6 +289,19 @@ func (s *Store) putAccessPolicies(w http.ResponseWriter, r *http.Request) {
 		req.Policies = append(req.Policies, policy.AccessPolicy)
 	}
 	s.saving.Lock()
+	if body.Revision != "" {
+		current, err := s.currentPolicies(r.Context())
+		if err != nil {
+			s.saving.Unlock()
+			fail(w, r, 503, "persistence_failed")
+			return
+		}
+		if policiesRevision(current.Policies) != body.Revision {
+			s.saving.Unlock()
+			fail(w, r, 409, "access_policies_changed")
+			return
+		}
+	}
 	saved, err := s.control.SetAccessPolicies(r.Context(), req, s.now())
 	if err == nil {
 		var book control.IPAddresses
