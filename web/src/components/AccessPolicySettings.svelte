@@ -71,6 +71,9 @@
     orderSaved: 'Order saved',
     changedElsewhere: 'Policies were changed elsewhere. The current list is loaded; make your change again.',
     policyGone: 'The policy you were editing was deleted elsewhere. The current list is loaded.',
+    policyChanged: 'The policy you were editing was changed elsewhere. The current list is loaded; open it and make your change again.',
+    otherToken: 'Token not in this list',
+    changedRetry: 'Policies were changed elsewhere. The current list is loaded; try again.',
     reorderElsewhere: 'This would also reorder it against a policy for other addresses. Change the order under All policies.',
     neverApplies: 'Never applies',
     neverAppliesTip: 'An earlier policy covers this one\'s addresses and every request its conditions match.',
@@ -175,6 +178,9 @@
     orderSaved: '순서가 저장되었습니다',
     changedElsewhere: '다른 곳에서 정책이 변경되어 최신 목록을 불러왔습니다. 다시 변경하십시오.',
     policyGone: '편집하던 정책이 다른 곳에서 삭제되어 최신 목록을 불러왔습니다.',
+    policyChanged: '편집하던 정책이 다른 곳에서 변경되어 최신 목록을 불러왔습니다. 정책을 다시 열어 변경하십시오.',
+    otherToken: '목록에 없는 토큰',
+    changedRetry: '다른 곳에서 정책이 변경되어 최신 목록을 불러왔습니다. 다시 시도하십시오.',
     reorderElsewhere: '다른 주소에 적용되는 정책과의 순서도 바뀌므로 여기서는 옮길 수 없습니다. 전체 정책에서 순서를 변경하십시오.',
     neverApplies: '적용 안 됨',
     neverAppliesTip: '앞선 정책이 이 정책의 주소와 조건에 해당하는 모든 요청에 먼저 적용됩니다.',
@@ -294,6 +300,12 @@
 
   // 동작 열은 허용 정책의 허용 대상 중 첫 항목만 보여주고 나머지는 개수로 줄입니다. 토큰은 이름으로 보여 줍니다.
   const tokenName = (id: string): string => tokens?.find((token) => token.id === id)?.name ?? id;
+  // 조건 줄의 토큰 선택지: 토큰 목록에, 이 줄에 들어 있지만 목록에 없는 토큰(목록을 불러온 뒤 다른 곳에서 만든 것)을 더합니다.
+  // 그런 토큰도 보이고 체크를 풀어 뺄 수 있어야 하므로, 이름 대신 안내와 ID를 보여 줍니다.
+  const tokenChoices = (row: { values: string[] }): { id: string; name: string; hosts: string[]; known: boolean }[] => [
+    ...(tokens ?? []).map((token) => ({ id: token.id, name: token.name, hosts: token.hosts ?? [], known: true })),
+    ...row.values.filter((id) => !tokens?.some((token) => token.id === id)).map((id) => ({ id, name: id, hosts: [], known: false })),
+  ];
   const allowedEntries = (policy: AccessPolicy): Array<{ text: string; mono: boolean }> => [
     ...(policy.allow_everyone ? [{ text: t().everyone, mono: false }] : []),
     ...policy.allowed_users.map((text) => ({ text, mono: true })),
@@ -485,6 +497,9 @@
   const editing = $derived(editingId ? policies?.find((policy) => policy.id === editingId) : undefined);
   // 복제한 정책은 원본 바로 아래에 저장합니다.
   let copyOf = $state('');
+  // 대화상자를 열 때의 그 정책(수정이면 편집하는 정책, 복제면 원본). 409로 목록을 다시 불러왔을 때 이것이 바뀌었거나 없어졌으면
+  // 대화상자를 닫습니다. 그대로 두면 다시 저장할 때 예전 내용으로 다른 곳의 변경을 덮어쓰거나, 삭제된 정책을 되살리기 때문입니다.
+  let openedAs = '';
   // 저장된 목록에서 이 정책에 조건 외 요청 미보호 표시가 있으면(적용 안 됨이 아니면) 자동 해결을 보여 줍니다.
   const fixable = $derived(!!policies && !!editingId && policies.some((policy, index) => policy.id === editingId && !neverApplies(policies!, index) && unprotected(policies!, index)));
   // 여는 쪽 '다음으로 시작' 값이 /로 끝나지 않으면 /v1이 /v1x, /v10까지 엽니다. 저장은 막지 않고 알리기만 합니다.
@@ -524,10 +539,12 @@
     } catch (cause) {
       if (errorMessage(cause) === 'access_policies_changed') {
         adopt(await api<AccessPoliciesView>('/api/v1/security/access-policies'));
-        // 편집하던 정책이 없어졌으면 대화상자를 닫습니다. 그대로 저장하면 새 정책으로 다시 생기기 때문입니다.
-        if (editingId && !policies?.some((policy) => policy.id === editingId)) {
+        // 새 정책 추가는 새 목록 끝에 붙으므로 대화상자를 그대로 둡니다.
+        const base = editingId || copyOf;
+        const now = base ? policies?.find((policy) => policy.id === base) : undefined;
+        if (dialogOpen && base && (!now || JSON.stringify($state.snapshot(now)) !== openedAs)) {
           confirmOpen = dialogOpen = false;
-          error = t().policyGone;
+          error = now ? t().policyChanged : t().policyGone;
         }
       }
       throw cause;
@@ -611,6 +628,7 @@
   function openPolicy(policy?: AccessPolicy): void {
     editingId = policy?.id ?? '';
     copyOf = '';
+    openedAs = policy ? JSON.stringify($state.snapshot(policy)) : '';
     form = {
       name: policy?.name ?? '',
       enabled: policy?.enabled ?? true,
@@ -715,7 +733,7 @@
       dialogOpen = false;
       toast.success(done);
     } catch (cause) {
-      formError = describe(errorMessage(cause));
+      formError = errorMessage(cause) === 'access_policies_changed' ? t().changedRetry : describe(errorMessage(cause));
     } finally {
       busy = false;
     }
@@ -768,7 +786,7 @@
       toast.success(t().deleted);
     } catch (cause) {
       confirmOpen = false;
-      formError = describe(errorMessage(cause));
+      formError = errorMessage(cause) === 'access_policies_changed' ? t().changedRetry : describe(errorMessage(cause));
     } finally {
       busy = false;
     }
@@ -1009,9 +1027,9 @@
                                 {/each}
                               </div>
                             {:else if operator === 'in'}
-                              {#if tokens?.length}
+                              {#if tokenChoices(row).length}
                                 <div class="flex min-h-8 flex-wrap items-center gap-x-6 gap-y-2" role="group" aria-label={`${t().value} ${index + 1}`}>
-                                  {#each tokens as token (token.id)}
+                                  {#each tokenChoices(row) as token (token.id)}
                                     <Field.Field orientation="horizontal" class="w-auto">
                                       <Checkbox
                                         id={`access-policy-token-${row.key}-${token.id}`}
@@ -1019,8 +1037,13 @@
                                         onCheckedChange={(checked) => { row.values = checked ? [...row.values, token.id] : row.values.filter((id) => id !== token.id); }}
                                       />
                                       <Field.Label for={`access-policy-token-${row.key}-${token.id}`} class="min-w-0 font-normal">
-                                        <span class="truncate">{token.name}</span>
-                                        {#if token.hosts?.length}<span class="truncate font-mono text-muted-foreground">{token.hosts[0]}{token.hosts.length > 1 ? ` +${token.hosts.length - 1}` : ''}</span>{/if}
+                                        {#if token.known}
+                                          <span class="truncate">{token.name}</span>
+                                          {#if token.hosts.length}<span class="truncate font-mono text-muted-foreground">{token.hosts[0]}{token.hosts.length > 1 ? ` +${token.hosts.length - 1}` : ''}</span>{/if}
+                                        {:else}
+                                          <span class="truncate">{t().otherToken}</span>
+                                          <span class="truncate font-mono text-muted-foreground">{token.id}</span>
+                                        {/if}
                                       </Field.Label>
                                     </Field.Field>
                                   {/each}
