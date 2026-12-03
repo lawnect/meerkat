@@ -65,7 +65,7 @@ func nullable(s string) any {
 
 // Valid reports whether the log accepts the entry.
 func (e AuditEntry) Valid() bool {
-	return e.Action != "" && e.ResourceType != "" && (e.Source == "public" || e.Source == "local")
+	return e.Action != "" && e.ResourceType != "" && (e.Source == "public" || e.Source == "local" || e.Source == "system")
 }
 
 // NewAuditID returns an ID for an entry that is written later.

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -96,30 +97,109 @@ func categoryKey(name string) string {
 
 // keepVisible drops what draws nothing from a name: Unicode's default
 // ignorable code points, other format characters but the prepended
-// concatenation marks, and blank letters. Tag characters stay after a
-// black flag, where they spell which flag (England's or Scotland's). Every
-// space becomes a plain one.
+// concatenation marks, and the zero-width Hangul fillers. Blank letters that
+// draw a gap (U+3164, U+FFA0, the empty Braille pattern) and every space
+// become a plain space. A joiner stays between emoji, where it draws them
+// as one, and tag characters stay after a black flag when they end in
+// CANCEL TAG, where they spell which flag (England's or Scotland's).
 func keepVisible(name string) string {
+	runes := []rune(name)
 	var b strings.Builder
-	flag := false
-	for _, r := range name {
-		tag := r >= 0xE0020 && r <= 0xE007F
+	var last rune
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
 		switch {
-		case unicode.IsSpace(r):
-			b.WriteRune(' ')
-		case tag && flag:
-			b.WriteRune(r)
-		case tag || blank(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
-			(unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r)):
-		default:
-			b.WriteRune(r)
+		case unicode.IsSpace(r) || r == 0x3164 || r == 0xFFA0 || r == 0x2800:
+			r = ' '
+		case r == 0x1F3F4:
+			end := i + 1
+			for end < len(runes) && runes[end] >= 0xE0020 && runes[end] < 0xE007F {
+				end++
+			}
+			if end > i+1 && end < len(runes) && runes[end] == 0xE007F {
+				b.WriteString(string(runes[i : end+1]))
+				last, i = 0xE007F, end
+				continue
+			}
+		case r == 0x200D && emoji(last) && i+1 < len(runes) && emoji(runes[i+1]):
+		case invisible(r):
+			continue
 		}
-		if !tag {
-			flag = r == 0x1F3F4
-		}
+		b.WriteRune(r)
+		last = r
 	}
 	return b.String()
 }
+
+// invisible reports a rune keepVisible drops.
+func invisible(r rune) bool {
+	return r == 0x115F || r == 0x1160 || (r >= 0xE0020 && r <= 0xE007F) ||
+		unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+		(unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r))
+}
+
+// emoji reports a pictograph or skin tone a joiner can join.
+func emoji(r rune) bool {
+	return r > 0x2000 && unicode.Is(unicode.So, r) || r >= 0x1F3FB && r <= 0x1F3FF
+}
+
+// numberedName is name with " (n)" after it, cut to fit the length limit
+// without splitting what is drawn as one, in place of a number it had.
+func numberedName(name string, n int) string {
+	suffix := fmt.Sprintf(" (%d)", n)
+	base := norm.NFC.String(name)
+	if m := numberSuffix.FindStringSubmatch(base); m != nil {
+		base = m[1]
+	}
+	runes := []rune(base)
+	// A name of mostly zero-width characters would keep none it shows.
+	if _, ok := NormalizeCategoryName(string(graphemeCut(runes, MaxCategoryNameLength-len(suffix)))); !ok {
+		runes = []rune(strings.Map(func(r rune) rune {
+			if invisible(r) {
+				return -1
+			}
+			return r
+		}, base))
+	}
+	for keep := MaxCategoryNameLength - len(suffix); keep >= 0; keep-- {
+		numbered := strings.TrimSpace(norm.NFC.String(strings.TrimSpace(string(graphemeCut(runes, keep))) + suffix))
+		if utf8.RuneCountInString(numbered) <= MaxCategoryNameLength {
+			return numbered
+		}
+	}
+	return strings.TrimSpace(suffix)
+}
+
+var numberSuffix = regexp.MustCompile(`^(.*\S)\s+\(\d+\)$`)
+
+// graphemeCut keeps at most n runes without splitting what is drawn as one:
+// marks, joiners, variation selectors, skin tones and tag characters stay
+// with what they follow, and regional indicators stay in pairs.
+func graphemeCut(runes []rune, n int) []rune {
+	if len(runes) <= n {
+		return runes
+	}
+	for n > 0 && (extends(runes[n]) || runes[n-1] == 0x200D) {
+		n--
+	}
+	if regional(runes[n]) {
+		count := 0
+		for i := n - 1; i >= 0 && regional(runes[i]); i-- {
+			count++
+		}
+		if count%2 == 1 {
+			n--
+		}
+	}
+	return runes[:n]
+}
+
+func extends(r rune) bool {
+	return unicode.Is(unicode.M, r) || r == 0x200C || r == 0x200D || unicode.Is(unicode.Variation_Selector, r) ||
+		(r >= 0x1F3FB && r <= 0x1F3FF) || (r >= 0xE0020 && r <= 0xE007F)
+}
+
+func regional(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
 
 // CategoryRename is a name NormalizeCategoryNames changed.
 type CategoryRename struct{ ID, From, To string }
@@ -128,26 +208,33 @@ type CategoryRename struct{ ID, From, To string }
 // also again after a rollback) to today's rules: names in NFC, keyed by
 // categoryKey. Of names that now read the same, one already stored that way
 // keeps its name, else the oldest; the others get " (2)", " (3)", … so no
-// two segments look alike. Each changed name goes to the audit log in the
-// same transaction. With nothing to change it only reads.
+// two segments look alike. Each changed name goes to the audit log, from
+// the Outlet itself, in the same transaction. With nothing to change it
+// only reads.
 func (d *Database) NormalizeCategoryNames(ctx context.Context, now time.Time) ([]CategoryRename, error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	type category struct{ id, name, key, next, nextKey string }
-	rows, err := tx.QueryContext(ctx, "SELECT id, name, name_key FROM connector_categories ORDER BY created_at, id")
+	type category struct {
+		id, name, key, next, nextKey string
+		created                      time.Time
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id, name, name_key, created_at FROM connector_categories ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
 	var all []*category
 	for rows.Next() {
 		c := &category{}
-		if err := rows.Scan(&c.id, &c.name, &c.key); err != nil {
+		var created string
+		if err := rows.Scan(&c.id, &c.name, &c.key, &created); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		// RFC 3339 text drops trailing zeros, so it doesn't sort by time.
+		c.created, _ = time.Parse(time.RFC3339Nano, created)
 		// A name NFC would make invalid, such as one that composing
 		// lengthens past the limit, stays as it is.
 		c.next = c.name
@@ -166,12 +253,12 @@ func (d *Database) NormalizeCategoryNames(ctx context.Context, now time.Time) ([
 	settled := func(c *category) bool { return c.next == c.name && c.nextKey == c.key }
 	slices.SortStableFunc(all, func(a, b *category) int {
 		switch {
-		case settled(a) == settled(b):
-			return 0
-		case settled(a):
+		case settled(a) && !settled(b):
 			return -1
+		case settled(b) && !settled(a):
+			return 1
 		}
-		return 1
+		return a.created.Compare(b.created)
 	})
 	taken := map[string]bool{}
 	var losers []*category
@@ -184,12 +271,7 @@ func (d *Database) NormalizeCategoryNames(ctx context.Context, now time.Time) ([
 	}
 	for _, c := range losers {
 		for n := 2; ; n++ {
-			suffix := fmt.Sprintf(" (%d)", n)
-			base := []rune(c.next)
-			if keep := MaxCategoryNameLength - utf8.RuneCountInString(suffix); len(base) > keep {
-				base = base[:keep]
-			}
-			name := norm.NFC.String(strings.TrimSpace(string(base)) + suffix)
+			name := numberedName(c.next, n)
 			if key := categoryKey(name); !taken[key] {
 				taken[key] = true
 				c.next, c.nextKey = name, key
@@ -207,9 +289,10 @@ func (d *Database) NormalizeCategoryNames(ctx context.Context, now time.Time) ([
 		return nil, nil
 	}
 	// Free every key that moves first, so one category can take a key
-	// another gives up. No real key has a control character.
+	// another gives up. categoryKey never starts with a space, and every
+	// key that stays is categoryKey's.
 	for _, c := range changed {
-		if _, err := tx.ExecContext(ctx, "UPDATE connector_categories SET name_key = ? WHERE id = ?", "\x01"+c.id, c.id); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE connector_categories SET name_key = ? WHERE id = ?", " "+c.id, c.id); err != nil {
 			return nil, err
 		}
 	}
@@ -221,7 +304,7 @@ func (d *Database) NormalizeCategoryNames(ctx context.Context, now time.Time) ([
 		}
 		if c.next != c.name {
 			renamed = append(renamed, CategoryRename{ID: c.id, From: c.name, To: c.next})
-			entries = append(entries, AuditEntry{At: now, Action: "connector.category_rename", ResourceType: "connector_category", ResourceID: c.id, Source: "local",
+			entries = append(entries, AuditEntry{At: now, Action: "connector.category_rename", ResourceType: "connector_category", ResourceID: c.id, Source: "system",
 				Detail: map[string]any{"name": c.next, "previous": c.name, "reason": "name_rules"}})
 		}
 	}

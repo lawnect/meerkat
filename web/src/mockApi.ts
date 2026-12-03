@@ -150,20 +150,53 @@ const state: {
 };
 
 const sortedCategories = (): ConnectorCategory[] => [...state.categories].sort((a, b) => a.name.localeCompare(b.name)).map((category) => ({ ...category }));
-// 서버의 categoryKey를 흉내 냅니다: 전각 영숫자는 반각으로, 대소문자 접기, 보이지 않는 문자 제거, 연속 공백 하나로.
+// 서버의 categoryKey를 흉내 냅니다: 전각·반각은 보통 폭으로, 대소문자 접기, 그리지 않는 문자 제거(빈칸으로 보이는 한글 채움 문자와
+// 빈 점자는 공백), 이모지 사이 ZWJ와 국기 태그는 유지, 연속 공백 하나로.
+const isTag = (c: number): boolean => c >= 0xe0020 && c <= 0xe007f;
+const isEmoji = (c: number): boolean => /\p{Extended_Pictographic}|\p{Emoji_Modifier}/u.test(String.fromCodePoint(c));
+function keepVisible(name: string): string {
+  const points = [...name].map((c) => c.codePointAt(0) ?? 0);
+  let out = '';
+  let last = 0;
+  for (let i = 0; i < points.length; i++) {
+    const c = points[i];
+    const ch = String.fromCodePoint(c);
+    if (/\s/u.test(ch) || c === 0x3164 || c === 0xffa0 || c === 0x2800) {
+      out += ' ';
+      last = 0x20;
+      continue;
+    }
+    if (c === 0x1f3f4) {
+      let end = i + 1;
+      while (end < points.length && points[end] >= 0xe0020 && points[end] < 0xe007f) end++;
+      if (end > i + 1 && points[end] === 0xe007f) {
+        out += String.fromCodePoint(...points.slice(i, end + 1));
+        last = 0xe007f;
+        i = end;
+        continue;
+      }
+    }
+    const joiner = c === 0x200d && isEmoji(last) && i + 1 < points.length && isEmoji(points[i + 1]);
+    if (!joiner && (c === 0x115f || c === 0x1160 || isTag(c) || /[\p{Default_Ignorable_Code_Point}\p{Cf}]/u.test(ch))) continue;
+    out += ch;
+    last = c;
+  }
+  return out;
+}
 const categoryKey = (name: string): string =>
-  name
-    .replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+  keepVisible(name.replace(/[\uFF01-\uFF9F\uFFE0-\uFFEF\u3000]/g, (c) => c.normalize('NFKC')))
     .normalize('NFC')
-    .toLowerCase()
-    .replaceAll('ß', 'ss')
-    .replaceAll('ς', 'σ')
-    .replace(/\s+/gu, ' ')
+    // 대문자로 갔다 오면 ß, ﬁ, ς 같은 글자도 접힙니다. 터키어 ı는 서버처럼 그대로 둡니다.
+    .split('ı')
+    .map((part) => part.toLowerCase().toUpperCase().toLowerCase().replaceAll('ß', 'ss'))
+    .join('ı')
+    .normalize('NFC')
+    .replace(/ +/g, ' ')
     .trim();
 function categoryName(raw: unknown, self = ''): string {
   const name = typeof raw === 'string' ? raw.normalize('NFC').trim() : '';
-  if (!name || [...name].length > 32 || /\p{Cc}/u.test(name)) fail('invalid_category_name');
+  const visible = /[^\p{White_Space}\p{Cf}\p{M}\u115F\u1160\u3164\uFFA0\u2800]/u.test(name);
+  if (!visible || [...name].length > 32 || /[\p{Cc}\u2028\u2029\p{Bidi_Control}]/u.test(name)) fail('invalid_category_name');
   if (state.categories.some((category) => category.id !== self && categoryKey(category.name) === categoryKey(name))) fail('category_name_taken');
   return name;
 }
@@ -490,18 +523,24 @@ const AUDIT_SAMPLES: Array<[string, string, string, string]> = [
   ['connector.describe', 'connector', 'legacy-erp', '{}'],
   ['route.delete', 'route', 'old.example.net', '{"service":"api"}'],
   ['session.logout', 'session', 'dev@example.test', '{}'],
+  // Outlet이 시작할 때 같게 읽히는 카테고리 이름에 번호를 붙인 기록입니다.
+  ['connector.category_rename', 'connector_category', 'cat-lab-2', '{"name":"홈랩 (2)","previous":"홈랩","reason":"name_rules"}'],
 ];
 const auditEvents: AuditEvent[] = Array.from({ length: 128 }, (_, index) => {
-  const [action, resource_type, resource_id, detail] = AUDIT_SAMPLES[index % AUDIT_SAMPLES.length];
+  const sample = AUDIT_SAMPLES[index % AUDIT_SAMPLES.length];
+  // 자동 이름 정리는 업그레이드할 때 한 번뿐이므로 첫 바퀴에만 둡니다.
+  const once = sample[0] === 'connector.category_rename' && index >= AUDIT_SAMPLES.length;
+  const [action, resource_type, resource_id, detail] = once ? AUDIT_SAMPLES[0] : sample;
   const local = index % 9 === 4;
+  const system = action === 'connector.category_rename';
   return {
     id: `audit-${128 - index}`,
     created_at: new Date(Date.now() - index * 47 * 60000).toISOString(),
-    actor_email: action === 'session.login_failed' ? 'admin@example.test' : 'dev@example.test',
+    actor_email: system ? null : action === 'session.login_failed' ? 'admin@example.test' : 'dev@example.test',
     action, resource_type, resource_id, detail: JSON.parse(detail) as Record<string, unknown>,
-    source: local ? 'local' : 'public',
-    ip: local ? null : `203.0.113.${(index * 7) % 250}`,
-    user_agent: local ? null : 'Chrome on macOS',
+    source: system ? 'system' : local ? 'local' : 'public',
+    ip: local || system ? null : `203.0.113.${(index * 7) % 250}`,
+    user_agent: local || system ? null : 'Chrome on macOS',
   };
 });
 const alertsResponse = (): AlertSettings => structuredClone(alerts);
@@ -1822,7 +1861,7 @@ export async function mockApi(url: string, options: RequestInit = {}): Promise<u
     return outletResponse();
   }
   if (path === '/api/v1/connectors' && method === 'GET') return { connectors: state.connectors.map((connector) => ({ ...connector })), categories: sortedCategories() };
-  // 카테고리: 서버처럼 이름은 앞뒤 공백을 빼고 1–32자, 대소문자 구분 없이 겹칠 수 없으며 50개까지입니다.
+  // 카테고리: 서버처럼 이름은 NFC로 합쳐 앞뒤 공백을 빼고 1–32자, 같게 읽히는 이름(categoryKey)은 겹칠 수 없으며 50개까지입니다.
   if (path === '/api/v1/connector-categories' && method === 'POST') {
     const name = categoryName(input.name);
     if (state.categories.length >= 50) fail('too_many_categories');

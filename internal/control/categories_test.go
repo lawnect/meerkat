@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -179,7 +181,8 @@ func TestCategoryNamesThatReadTheSame(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"한글 팀", norm.NFD.String("한글 팀")}, {norm.NFD.String("Équipe"), "équipe"}, {"Dev", "Ｄｅｖ"}, {"Straße", "STRASSE"},
 		{"Ops", "Ops\u200b"}, {"Ops", "O\u00adps"}, {"Dev Ops", "Dev  Ops"}, {"Dev Ops", "Dev\u00a0Ops"}, {"Dev Ops", "Dev\u3000Ops"},
-		{"\u2764 Team", "\u2764\ufe0f Team"}, {"가나", "가\u3164나"}, {"Ops", "Ops\u2800"}, {"Ops", "Ops\ufff9"}, {"Ops", "Ops\U000E0041"},
+		{"\u2764 Team", "\u2764\ufe0f Team"}, {"가 나", "가\u3164나"}, {"가 나", "가\u2800나"}, {"가나", "가\u115f나"}, {"Ops", "Ops\ufff9"}, {"Ops", "Ops\U000E0041"},
+		{"DevOps", "Dev\u200dOps"}, {"\U0001F3F4 Team", "\U0001F3F4\U000E0067\U000E0062 Team"}, {"\U0001F3F3\ufe0f\u200d\U0001F308", "\U0001F3F3\u200d\U0001F308"},
 		{"ᏣᎳᎩ", strings.ToLower("ᏣᎳᎩ")}, {"テスト", "ﾃｽﾄ"}, {"ㄱ팀", "\uffa1팀"},
 	} {
 		first, err := db.CreateConnectorCategory(ctx, pair[0])
@@ -198,7 +201,8 @@ func TestCategoryNamesThatReadTheSame(t *testing.T) {
 	}
 	// Nor are names that read differently, which NFKC would join.
 	england, scotland := "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F", "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F"
-	for _, pair := range [][2]string{{"한글", "한굴"}, {"1팀", "2팀"}, {"Ops", "Ops 2"}, {"Dev", "De v"}, {"ㄱㅏ", "가"}, {"①번", "1번"}, {england, scotland}} {
+	for _, pair := range [][2]string{{"한글", "한굴"}, {"1팀", "2팀"}, {"Ops", "Ops 2"}, {"Dev", "De v"}, {"ㄱㅏ", "가"}, {"①번", "1번"}, {england, scotland},
+		{"나다", "나\u3164다"}, {"\U0001F469\u200d\U0001F680", "\U0001F469\U0001F680"}, {"\U0001F3F4 깃발", england + " 깃발"}} {
 		for _, name := range pair {
 			if _, err := db.CreateConnectorCategory(ctx, name); err != nil {
 				t.Fatalf("%q: %v", name, err)
@@ -217,25 +221,44 @@ func TestCategoryNamesThatReadTheSame(t *testing.T) {
 // Categories an older release saved as typed and keyed by strings.ToLower
 // (0.10.0, also again after a rollback) are brought to NFC and today's
 // keys. Of names that now read the same, the one already stored that way
-// keeps it, else the oldest, and the others get a number, written to the
-// audit log. A failed run changes nothing, and a settled database is only
-// read. Tunnels keep their categories.
+// keeps it, else the oldest, and the others get a number that fits the
+// limit without splitting a flag, written to the audit log as the Outlet's.
+// A failed run changes nothing, and a settled database is only read.
+// Tunnels keep their categories.
 func TestNormalizeCategoryNames(t *testing.T) {
 	ctx := context.Background()
 	db := openRouting(t)
-	nukta := strings.Repeat("क़", MaxCategoryNameLength) // composing doubles its length
-	saved := [][2]string{
-		{"a", norm.NFD.String("한글")}, {"b", "Dev"}, {"c", "Ｄｅｖ"}, {"d", "Straße"}, {"e", "Plain"}, {"f", "한글"},
-		{"g", "Ｉ"}, {"h", "İ"}, {"x", nukta}, {"y", strings.Repeat("Ｚ", MaxCategoryNameLength)}, {"z", strings.Repeat("Z", MaxCategoryNameLength)},
+	nukta := strings.Repeat("\u0958", MaxCategoryNameLength) // composing doubles its length
+	korea := strings.Repeat("a", 27) + "\U0001F1F0\U0001F1F7"
+	saved := []struct{ id, name, created string }{
+		{"a", norm.NFD.String("한글"), "2026-12-01T00:00:00.5Z"},
+		// t1 was created after t0, though its time sorts first as text.
+		{"t0", "Ｑ", "2026-12-01T00:00:00.1Z"},
+		{"t1", "Ｑ\u200b", "2026-12-01T00:00:00.12Z"},
+		{"b", "Dev", "2026-12-01T00:00:01Z"},
+		{"c", "Ｄｅｖ", "2026-12-01T00:00:02Z"},
+		{"d", "Straße", "2026-12-01T00:00:03Z"},
+		{"e", "Plain", "2026-12-01T00:00:04Z"},
+		{"f", "한글", "2026-12-01T00:00:05Z"},
+		{"g", "Ｉ", "2026-12-01T00:00:06Z"},
+		{"h", "İ", "2026-12-01T00:00:07Z"},
+		{"x", nukta, "2026-12-01T00:00:08Z"},
+		{"y", strings.Repeat("Ｚ", MaxCategoryNameLength), "2026-12-01T00:00:09Z"},
+		{"z", strings.Repeat("Z", MaxCategoryNameLength), "2026-12-01T00:00:10Z"},
+		{"k", "Team (2)", "2026-12-01T00:00:11Z"},
+		{"l", "ＴＥＡＭ (2)", "2026-12-01T00:00:12Z"},
+		{"q1", korea, "2026-12-01T00:00:13Z"},
+		{"q2", strings.Repeat("ａ", 27) + "\U0001F1F0\U0001F1F7", "2026-12-01T00:00:14Z"},
+		{"u1", strings.Repeat("\u0958", MaxCategoryNameLength-1) + "a", "2026-12-01T00:00:15Z"},
+		{"u2", strings.Repeat("\u0958", MaxCategoryNameLength-1) + "ａ", "2026-12-01T00:00:16Z"},
 	}
-	base := time.Now().UTC()
-	for i, row := range saved {
-		_, err := db.db.ExecContext(ctx, "INSERT INTO connector_categories(id, name, name_key, created_at) VALUES (?, ?, ?, ?)", row[0], row[1], strings.ToLower(row[1]), base.Add(time.Duration(i)*time.Second).Format(time.RFC3339Nano))
+	for _, row := range saved {
+		_, err := db.db.ExecContext(ctx, "INSERT INTO connector_categories(id, name, name_key, created_at) VALUES (?, ?, ?, ?)", row.id, row.name, strings.ToLower(row.name), row.created)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.db.ExecContext(ctx, `INSERT INTO connectors(id, name, status, created_at, category_id) VALUES ('c1', 'edge-a', 'draft', ?, 'a')`, base.Format(time.RFC3339Nano)); err != nil {
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO connectors(id, name, status, created_at, category_id) VALUES ('c1', 'edge-a', 'draft', ?, 'a')`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
 	stored := func() map[string][2]string {
@@ -275,7 +298,7 @@ func TestNormalizeCategoryNames(t *testing.T) {
 		}
 	}
 	done := readOnly()
-	if renamed, err := db.NormalizeCategoryNames(ctx, base); err == nil {
+	if renamed, err := db.NormalizeCategoryNames(ctx, time.Now()); err == nil {
 		t.Fatalf("with writes refused = %+v, nil", renamed)
 	}
 	done()
@@ -283,47 +306,72 @@ func TestNormalizeCategoryNames(t *testing.T) {
 		t.Fatalf("a failed run changed %q, %d audit entries", got, len(audits()))
 	}
 
-	renamed, err := db.NormalizeCategoryNames(ctx, base)
+	renamed, err := db.NormalizeCategoryNames(ctx, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][2]string{
-		"a": {"한글 (2)", "한글 (2)"}, // f was stored right
-		"b": {"Dev", "dev"},
-		"c": {"Ｄｅｖ (2)", "dev (2)"},
-		"d": {"Straße", "strasse"},
-		"e": {"Plain", "plain"},
-		"f": {"한글", "한글"},
-		"g": {"Ｉ", "i"}, // h gave it up in the same run
-		"h": {"İ", "i̇"},
-		"x": {nukta, strings.Repeat("क़", MaxCategoryNameLength)},
-		"y": {strings.Repeat("Ｚ", MaxCategoryNameLength-4) + " (2)", strings.Repeat("z", MaxCategoryNameLength-4) + " (2)"},
-		"z": {strings.Repeat("Z", MaxCategoryNameLength), strings.Repeat("z", MaxCategoryNameLength)},
+	want := map[string]string{
+		"a":  "한글 (2)", // f was stored right
+		"b":  "Dev",
+		"c":  "Ｄｅｖ (2)",
+		"d":  "Straße",
+		"e":  "Plain",
+		"f":  "한글",
+		"g":  "Ｉ", // h gave its key up in the same run
+		"h":  "İ",
+		"x":  nukta, // too long once composed
+		"y":  strings.Repeat("Ｚ", MaxCategoryNameLength-4) + " (2)",
+		"z":  strings.Repeat("Z", MaxCategoryNameLength),
+		"k":  "Team (2)",
+		"l":  "ＴＥＡＭ (3)",
+		"q1": korea,
+		"q2": strings.Repeat("ａ", 27) + " (2)", // not half a flag
+		"u1": strings.Repeat("\u0958", MaxCategoryNameLength-1) + "a",
+		"u2": strings.Repeat("\u0915\u093c", 14) + " (2)", // composed, then cut
+		"t0": "Ｑ",
+		"t1": "Ｑ\u200b (2)",
 	}
-	if got := stored(); fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("stored = %q\nwant %q", got, want)
+	got := stored()
+	for id, name := range want {
+		if got[id][0] != name || got[id][1] != categoryKey(name) {
+			t.Errorf("%s = %q, want %q keyed %q", id, got[id], name, categoryKey(name))
+		}
+		if strings.HasSuffix(name, ")") && utf8.RuneCountInString(name) > MaxCategoryNameLength {
+			t.Errorf("%s numbered past the limit: %q", id, name)
+		}
 	}
-	if fmt.Sprint(renamed) != fmt.Sprint([]CategoryRename{{"a", saved[0][1], "한글 (2)"}, {"c", "Ｄｅｖ", "Ｄｅｖ (2)"}, {"y", saved[9][1], want["y"][0]}}) {
-		t.Fatalf("renamed = %q", renamed)
+	if got["h"][1] != "i\u0307" || got["g"][1] != "i" {
+		t.Errorf("g, h = %q, %q", got["g"], got["h"])
+	}
+	var renamedIDs []string
+	for _, r := range renamed {
+		renamedIDs = append(renamedIDs, r.ID)
+		if r.To != want[r.ID] || r.From == r.To {
+			t.Errorf("renamed %+v", r)
+		}
+	}
+	slices.Sort(renamedIDs)
+	if fmt.Sprint(renamedIDs) != "[a c l q2 t1 u2 y]" {
+		t.Fatalf("renamed = %v", renamedIDs)
 	}
 	events := audits()
-	if len(events) != 3 {
+	if len(events) != len(renamed) {
 		t.Fatalf("audit = %+v", events)
 	}
 	for _, e := range events {
 		var detail map[string]string
-		if err := json.Unmarshal(e.Detail, &detail); err != nil || e.Action != "connector.category_rename" || e.ActorEmail != nil || e.Source != "local" ||
-			detail["name"] != want[e.ResourceID][0] || detail["previous"] == "" || detail["reason"] != "name_rules" {
+		if err := json.Unmarshal(e.Detail, &detail); err != nil || e.Action != "connector.category_rename" || e.ActorEmail != nil || e.Source != "system" ||
+			detail["name"] != want[e.ResourceID] || detail["previous"] == "" || detail["reason"] != "name_rules" {
 			t.Fatalf("audit entry = %+v, %s", e, e.Detail)
 		}
 	}
 
 	done = readOnly()
-	if renamed, err := db.NormalizeCategoryNames(ctx, base); err != nil || renamed != nil {
+	if renamed, err := db.NormalizeCategoryNames(ctx, time.Now()); err != nil || renamed != nil {
 		t.Fatalf("settled = %+v, %v", renamed, err)
 	}
 	done()
-	for _, name := range []string{"한글", "한글 (2)", "STRASSE", "I", "ＤＥＶ (2)"} {
+	for _, name := range []string{"한글", "한글 (2)", "STRASSE", "I", "ＤＥＶ (2)", "team (3)", "q"} {
 		if _, err := db.CreateConnectorCategory(ctx, name); !errors.Is(err, ErrCategoryExists) {
 			t.Errorf("%q = %v", name, err)
 		}

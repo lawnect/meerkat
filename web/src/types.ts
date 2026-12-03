@@ -227,7 +227,7 @@ export interface AuditEvent {
   action: string;
   resource_type: string;
   resource_id: string;
-  source: 'public' | 'local' | string;
+  source: 'public' | 'local' | 'system' | string;
   ip?: string | null;
   user_agent?: string | null;
   detail?: Record<string, unknown> | null;

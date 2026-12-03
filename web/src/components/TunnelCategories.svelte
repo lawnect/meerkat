@@ -221,9 +221,11 @@
 </div>
 
 {#snippet segment(key: string, label: string, count: number, folder: boolean)}
+  <!-- 같게 읽히는 이름을 Outlet이 "이름 (2)"로 나누므로, 긴 이름을 줄여도 번호는 보이게 따로 둡니다. -->
+  {@const [, base = label, number = ''] = /^(.*\S)(\s\(\d+\))$/.exec(label) ?? []}
   <ToggleGroup.Item value={key} class="gap-1.5 px-3">
     {#if folder}<Folder class="text-muted-foreground" aria-hidden="true" />{/if}
-    <span class="max-w-40 truncate">{label}</span>
+    <span class="flex min-w-0"><span class="max-w-40 truncate">{base}</span>{#if number}<span class="shrink-0 whitespace-pre">{number}</span>{/if}</span>
     <span class="text-muted-foreground tabular-nums">{count.toLocaleString(intlLocale())}</span>
   </ToggleGroup.Item>
 {/snippet}
