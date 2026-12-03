@@ -18,10 +18,12 @@
   import * as Table from '$lib/components/ui/table/index.js';
   import { toast } from 'svelte-sonner';
   import { api, errorMessage } from '../api';
+  import { copyToClipboard } from '../toast.svelte';
   import { intlLocale, translations } from '../i18n.svelte';
-  import { Add12, ArrowUndo, Bot20, Save, Warning } from '../icons';
+  import { Add12, ArrowUndo, Bot20, Copy, Save, Warning } from '../icons';
   import type { CreatedMcpKey, McpAccess, McpKey, McpKeyInput, McpView } from '../types';
   import CopyText from './CopyText.svelte';
+  import IconButton from './IconButton.svelte';
   import InfoTooltip from './InfoTooltip.svelte';
   import TagInput from './TagInput.svelte';
 
@@ -42,7 +44,7 @@
     saving: 'Saving…',
     saved: 'Saved',
     keys: 'MCP keys',
-    keysTip: 'A key works with the permissions of the administrator who issued it, only from its allowed IPs, for up to 24 hours. Its value is shown only once, when it is issued. Signing all administrators out also deletes every key.',
+    keysTip: 'A key works with the permissions of the administrator who issued it, only from its allowed IPs, for up to 24 hours. Its value is shown only once, when it is issued. Whatever ends the administrator\'s sessions, such as signing everyone out, also deletes their keys.',
     needsEnvironment: 'Keys can be issued after MEERKAT_MCP=true is set',
     needsEnable: 'Keys can be issued after MCP is enabled',
     issue: 'Issue key',
@@ -71,7 +73,10 @@
     shownOnce: 'This value is shown only once. Copy it and keep it somewhere safe.',
     keyValue: 'Key',
     claudeCode: 'Claude Code',
+    claudeCodeNoun: 'Claude Code command',
     jsonConfig: 'Other MCP clients (JSON)',
+    jsonNoun: 'JSON configuration',
+    copyLabel: (noun: string) => `Copy ${noun}`,
     done: 'Done',
     cancel: 'Cancel',
     close: 'Close',
@@ -102,7 +107,7 @@
     saving: '저장 중…',
     saved: '저장되었습니다',
     keys: 'MCP 키',
-    keysTip: '키는 발급한 관리자의 권한으로, 허용 IP에서만, 최대 24시간 동안 사용할 수 있습니다. 키 값은 발급할 때 한 번만 표시됩니다. 관리자 세션 전체 종료 시 모든 키도 삭제됩니다.',
+    keysTip: '키는 발급한 관리자의 권한으로, 허용 IP에서만, 최대 24시간 동안 사용할 수 있습니다. 키 값은 발급할 때 한 번만 표시됩니다. 관리자 세션 전체 종료 등으로 발급한 관리자의 세션이 종료되면 키도 함께 삭제됩니다.',
     needsEnvironment: 'MEERKAT_MCP=true 설정 후 키 발급 가능',
     needsEnable: 'MCP 활성화 후 키 발급 가능',
     issue: '키 발급',
@@ -131,7 +136,10 @@
     shownOnce: '이 값은 지금만 표시됩니다. 복사하여 안전한 곳에 보관하십시오.',
     keyValue: '키',
     claudeCode: 'Claude Code',
+    claudeCodeNoun: 'Claude Code 명령',
     jsonConfig: '기타 MCP 클라이언트(JSON)',
+    jsonNoun: 'JSON 설정',
+    copyLabel: (noun: string) => `${noun} 복사`,
     done: '완료',
     cancel: '취소',
     close: '닫기',
@@ -313,7 +321,8 @@
               <Field.Label for="mcp-enabled">{t().enable}</Field.Label>
               <Field.Description>{t().toolCount(view.tools.read, view.tools.write)}</Field.Description>
             </Field.Content>
-            <Switch id="mcp-enabled" bind:checked={enabled} disabled={saving || !view.available} />
+            <!-- 환경 변수로 꺼져 있으면 저장값과 상관없이 꺼진 상태로 보여 줍니다. -->
+            <Switch id="mcp-enabled" bind:checked={() => view!.available && enabled, (value) => (enabled = value)} disabled={saving || !view.available} />
           </Field.Field>
           {#if view.available}
             <Field.Separator class="my-3" />
@@ -406,21 +415,15 @@
         <Alert.Root><Warning aria-hidden="true" /><Alert.Description class="break-keep">{t().shownOnce}</Alert.Description></Alert.Root>
         <Field.Set>
           <Field.Legend variant="label">{t().keyValue}</Field.Legend>
-          <div id="mcp-key-value" class="border bg-muted p-3 text-xs">
-            <CopyText value={issued} class="wrap-anywhere text-clip whitespace-normal font-mono" />
-          </div>
+          <div id="mcp-key-value">{@render codeBlock(issued, t().keyValue)}</div>
         </Field.Set>
         <Field.Set>
           <Field.Legend variant="label">{t().claudeCode}</Field.Legend>
-          <div class="border bg-muted p-3 text-xs">
-            <CopyText value={claudeCommand} class="wrap-anywhere text-clip whitespace-normal font-mono" />
-          </div>
+          {@render codeBlock(claudeCommand, t().claudeCodeNoun)}
         </Field.Set>
         <Field.Set>
           <Field.Legend variant="label">{t().jsonConfig}</Field.Legend>
-          <div class="border bg-muted p-3 text-xs">
-            <CopyText value={jsonConfig} class="wrap-anywhere text-clip whitespace-pre-wrap font-mono" />
-          </div>
+          {@render codeBlock(jsonConfig, t().jsonNoun)}
         </Field.Set>
         <Dialog.Footer>
           <Button onclick={() => (issueOpen = false)}>{t().done}</Button>
@@ -545,3 +548,10 @@
     </AlertDialog.Footer>
   </AlertDialog.Content>
 </AlertDialog.Root>
+
+{#snippet codeBlock(value: string, noun: string)}
+  <div class="relative min-w-0">
+    <pre class="border bg-muted/50 py-3 pr-12 pl-3 font-mono text-xs break-all whitespace-pre-wrap"><code>{value}</code></pre>
+    <div class="absolute top-1.5 right-1.5"><IconButton label={t().copyLabel(noun)} icon={Copy} side="left" onclick={() => copyToClipboard(value)} /></div>
+  </div>
+{/snippet}
