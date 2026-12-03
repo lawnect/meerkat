@@ -141,16 +141,22 @@
   async function save(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (busy) return;
+    // 서버처럼 NFC로 합친 뒤 글자 수를 확인합니다. 입력창의 maxlength는 UTF-16 단위라 분해형 한글이나 이모지를 32자 전에 자르므로 쓰지 않습니다.
+    const clean = name.normalize('NFC').trim();
+    if ([...clean].length > 32) {
+      error = t().invalidName;
+      return;
+    }
     busy = true;
     error = '';
     try {
       if (!editingId) {
-        const created = await api<ConnectorCategory>('/api/v1/connector-categories', { method: 'POST', body: JSON.stringify({ name: name.trim() }) });
+        const created = await api<ConnectorCategory>('/api/v1/connector-categories', { method: 'POST', body: JSON.stringify({ name: clean }) });
         editingId = created.id;
         createdHere = true;
         savedName = created.name;
-      } else if (name.trim() !== savedName) {
-        const renamed = await api<ConnectorCategory>(`/api/v1/connector-categories/${encodeURIComponent(editingId)}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) });
+      } else if (clean !== savedName) {
+        const renamed = await api<ConnectorCategory>(`/api/v1/connector-categories/${encodeURIComponent(editingId)}`, { method: 'PATCH', body: JSON.stringify({ name: clean }) });
         savedName = renamed.name;
       }
       // 체크를 바꾼 터널만 옮깁니다. 체크를 푼 터널은 아직 이 카테고리에 있을 때만 미분류로 돌립니다.
@@ -229,7 +235,7 @@
       <Field.Group>
         <Field.Field>
           <Field.Label for="tunnel-category-name">{t().name}</Field.Label>
-          <Input id="tunnel-category-name" bind:value={name} maxlength={32} pattern=".*\S.*" autocomplete="off" required />
+          <Input id="tunnel-category-name" bind:value={name} pattern=".*\S.*" autocomplete="off" required />
         </Field.Field>
         <Field.Set>
           <Field.Legend variant="label">{t().tunnels}</Field.Legend>

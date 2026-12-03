@@ -8,6 +8,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -33,16 +36,21 @@ type ConnectorCategory struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// NormalizeCategoryName trims a name and rejects an empty one, one that is
-// too long, control characters, line and paragraph separators, and
-// direction overrides, which could make a segment read as another's name.
-// A name needs at least one visible character, not a combining mark or
-// variation selector, so one made only of zero-width characters can't show
-// as a blank segment. Other format
-// characters stay allowed, for emoji joined with U+200D.
+// NormalizeCategoryName composes a name to NFC and trims it, so the same
+// letters typed composed or decomposed (macOS hands out decomposed Hangul
+// in file names) are stored, counted and shown alike. It rejects an empty
+// name, one that is too long, control characters, line and paragraph
+// separators, and direction overrides, which could make a segment read as
+// another's name. A name needs at least one visible character, not a
+// combining mark or variation selector, so one made only of zero-width
+// characters can't show as a blank segment. Other format characters stay
+// allowed, for emoji joined with U+200D.
 func NormalizeCategoryName(raw string) (string, bool) {
-	name := strings.TrimSpace(raw)
-	if !utf8.ValidString(name) || name == "" || utf8.RuneCountInString(name) > MaxCategoryNameLength {
+	if !utf8.ValidString(raw) {
+		return "", false
+	}
+	name := strings.TrimSpace(norm.NFC.String(raw))
+	if name == "" || utf8.RuneCountInString(name) > MaxCategoryNameLength {
 		return "", false
 	}
 	visible := false
@@ -67,9 +75,85 @@ func blank(r rune) bool {
 	return false
 }
 
-// categoryKey is what makes two names the same: equal after folding to lower
-// case, in every script.
-func categoryKey(name string) string { return strings.ToLower(name) }
+// categoryKey is what makes two names the same. It approximates Unicode's
+// NFKC_Casefold, which is meant for this: compatibility forms fold to their
+// plain letters (Ｄｅｖ is Dev), case folds in every script (Straße is
+// STRASSE), characters that draw nothing are dropped, and so are runs of
+// spaces the console would show as one. Names that read the same can't
+// stand side by side as two segments.
+func categoryKey(name string) string {
+	key := strings.Map(keyRune, norm.NFKD.String(name))
+	// A Caser keeps state, so each call takes its own.
+	key = strings.Map(keyRune, norm.NFKC.String(cases.Fold().String(key)))
+	return strings.Join(strings.Fields(key), " ")
+}
+
+// keyRune drops Unicode's default ignorable code points and turns every
+// space into a plain one, for categoryKey.
+func keyRune(r rune) rune {
+	if unicode.IsSpace(r) {
+		return ' '
+	}
+	if unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+		(unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Prepended_Concatenation_Mark, r) && (r < 0xFFF9 || r > 0xFFFB) && (r < 0x13430 || r > 0x1343F)) {
+		return -1
+	}
+	return r
+}
+
+// normalizeCategoryNames brings names saved by 0.10.0, or by it again
+// after a rollback, to NFC and their keys to categoryKey. It runs at every
+// start; with nothing to change it only reads. A name whose new key another
+// category already holds keeps its old name and key, so both stay as they
+// were and can be told apart by renaming one.
+func normalizeCategoryNames(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A test opens a database migrated only up to before categories.
+	var exists int
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'connector_categories')").Scan(&exists); err != nil || exists == 0 {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id, name, name_key FROM connector_categories ORDER BY created_at, id")
+	if err != nil {
+		return err
+	}
+	type change struct{ id, name, key string }
+	var changes []change
+	for rows.Next() {
+		var id, name, key string
+		if err := rows.Scan(&id, &name, &key); err != nil {
+			rows.Close()
+			return err
+		}
+		next := name
+		if utf8.ValidString(name) {
+			next = norm.NFC.String(name)
+		}
+		if nextKey := categoryKey(next); next != name || nextKey != key {
+			changes = append(changes, change{id, next, nextKey})
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	for _, c := range changes {
+		_, err := tx.ExecContext(ctx, "UPDATE connector_categories SET name = ?, name_key = ? WHERE id = ?", c.name, c.key, c.id)
+		if err != nil && !isDuplicate(err) {
+			return err
+		}
+	}
+	return tx.Commit()
+}
 
 // ListConnectorCategories returns every category by name.
 func (d *Database) ListConnectorCategories(ctx context.Context) ([]ConnectorCategory, error) {

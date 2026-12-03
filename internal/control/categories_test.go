@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // A database from before categories keeps its tunnels, all uncategorized, and
@@ -67,8 +69,14 @@ func TestNormalizeCategoryName(t *testing.T) {
 			t.Errorf("NormalizeCategoryName(%q) = %q, %v", raw, got, ok)
 		}
 	}
-	if got, ok := NormalizeCategoryName("e\u0301quipe \u2764\ufe0f"); !ok || got != "e\u0301quipe \u2764\ufe0f" {
-		t.Errorf("marks after a letter = %q, %v", got, ok)
+	if got, ok := NormalizeCategoryName("e\u0301quipe \u2764\ufe0f"); !ok || got != "\u00e9quipe \u2764\ufe0f" {
+		t.Errorf("marks after a letter, composed = %q, %v", got, ok)
+	}
+	// Decomposed Hangul, as macOS keeps it in file names, is three code
+	// points a syllable: counted after composing, the longest name fits.
+	long := strings.Repeat("한", MaxCategoryNameLength)
+	if got, ok := NormalizeCategoryName(" " + norm.NFD.String(long) + " "); !ok || got != long {
+		t.Errorf("decomposed Hangul = %q, %v", got, ok)
 	}
 	if got, ok := NormalizeCategoryName("가\u3164나"); !ok || got != "가\u3164나" {
 		t.Errorf("a filler between visible letters = %q, %v", got, ok)
@@ -158,6 +166,120 @@ func TestConnectorCategoryLifecycle(t *testing.T) {
 	// The name is free again.
 	if _, err := db.CreateConnectorCategory(ctx, "home"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Names that read the same are one name: composed or decomposed, in a
+// compatibility form, folded case, with characters that draw nothing, or
+// with spaces a page shows as one.
+func TestCategoryNamesThatReadTheSame(t *testing.T) {
+	ctx := context.Background()
+	db := openRouting(t)
+	for _, pair := range [][2]string{
+		{"한글 팀", norm.NFD.String("한글 팀")}, {norm.NFD.String("Équipe"), "équipe"}, {"Dev", "Ｄｅｖ"}, {"Straße", "STRASSE"},
+		{"Ops", "Ops\u200b"}, {"Ops", "O\u00adps"}, {"Dev Ops", "Dev  Ops"}, {"Dev Ops", "Dev\u00a0Ops"}, {"Dev Ops", "Dev\u3000Ops"},
+		{"\u2764 Team", "\u2764\ufe0f Team"}, {"가나", "가\u3164나"}, {"①팀", "1팀"},
+	} {
+		first, err := db.CreateConnectorCategory(ctx, pair[0])
+		if err != nil {
+			t.Fatalf("%q: %v", pair[0], err)
+		}
+		if _, err := db.CreateConnectorCategory(ctx, pair[1]); !errors.Is(err, ErrCategoryExists) {
+			t.Errorf("%q after %q = %v", pair[1], pair[0], err)
+		}
+		if _, err := db.RenameConnectorCategory(ctx, first.ID, pair[1]); err != nil {
+			t.Errorf("renaming %q to %q, its own name read the same = %v", pair[0], pair[1], err)
+		}
+		if _, err := db.DeleteConnectorCategory(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pair := range [][2]string{{"한글", "한굴"}, {"1팀", "2팀"}, {"Ops", "Ops 2"}, {"Dev", "De v"}} {
+		for _, name := range pair {
+			if _, err := db.CreateConnectorCategory(ctx, name); err != nil {
+				t.Fatalf("%q: %v", name, err)
+			}
+		}
+	}
+	team, err := db.CreateConnectorCategory(ctx, norm.NFD.String("한글 팀"))
+	if err != nil || team.Name != "한글 팀" {
+		t.Fatalf("stored composed = %q, %v", team.Name, err)
+	}
+	if renamed, err := db.RenameConnectorCategory(ctx, team.ID, norm.NFD.String("새 팀")); err != nil || renamed.Name != "새 팀" {
+		t.Fatalf("renamed composed = %q, %v", renamed.Name, err)
+	}
+}
+
+// Names 0.10.0 saved as typed and keyed by strings.ToLower, also again
+// after a rollback, are brought to NFC and today's keys when the database
+// opens. One whose new key another category holds keeps its old name and
+// key, and tunnels keep their categories.
+func TestOpenNormalizesSavedCategoryNames(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "control.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := [][2]string{{"a", norm.NFD.String("한글")}, {"b", "Dev"}, {"c", "Ｄｅｖ"}, {"d", "Straße"}, {"e", "Plain"}}
+	base := time.Now().UTC()
+	for i, row := range saved {
+		_, err := db.db.ExecContext(ctx, "INSERT INTO connector_categories(id, name, name_key, created_at) VALUES (?, ?, ?, ?)", row[0], row[1], strings.ToLower(row[1]), base.Add(time.Duration(i)*time.Second).Format(time.RFC3339Nano))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO connectors(id, name, status, created_at, category_id) VALUES ('c1', 'edge-a', 'draft', ?, 'a')`, base.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	stored := func() map[string][2]string {
+		t.Helper()
+		rows, err := db.db.QueryContext(ctx, "SELECT id, name, name_key FROM connector_categories")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		got := map[string][2]string{}
+		for rows.Next() {
+			var id, name, key string
+			if err := rows.Scan(&id, &name, &key); err != nil {
+				t.Fatal(err)
+			}
+			got[id] = [2]string{name, key}
+		}
+		return got
+	}
+	want := map[string][2]string{
+		"a": {"한글", "한글"},
+		"b": {"Dev", "dev"},
+		"c": {"Ｄｅｖ", "ｄｅｖ"}, // dev is b's
+		"d": {"Straße", "strasse"},
+		"e": {"Plain", "plain"},
+	}
+	for range 2 {
+		if db, err = Open(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored(); fmt.Sprint(got) != fmt.Sprint(want) {
+			db.Close()
+			t.Fatalf("stored = %q, want %q", got, want)
+		}
+		db.Close()
+	}
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, name := range []string{"한글", "STRASSE"} {
+		if _, err := db.CreateConnectorCategory(ctx, name); !errors.Is(err, ErrCategoryExists) {
+			t.Errorf("%q = %v", name, err)
+		}
+	}
+	if connectors, err := db.ListConnectors(ctx); err != nil || len(connectors) != 1 || connectors[0].CategoryID != "a" {
+		t.Fatalf("connectors = %+v, %v", connectors, err)
 	}
 }
 

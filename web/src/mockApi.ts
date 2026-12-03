@@ -150,10 +150,13 @@ const state: {
 };
 
 const sortedCategories = (): ConnectorCategory[] => [...state.categories].sort((a, b) => a.name.localeCompare(b.name)).map((category) => ({ ...category }));
+// 서버의 categoryKey를 흉내 냅니다: 호환 정규화, 대소문자 접기, 보이지 않는 문자 제거, 연속 공백 하나로.
+const categoryKey = (name: string): string =>
+  name.normalize('NFKD').replace(/\p{Default_Ignorable_Code_Point}/gu, '').toUpperCase().toLowerCase().normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/gu, ' ').trim();
 function categoryName(raw: unknown, self = ''): string {
-  const name = typeof raw === 'string' ? raw.trim() : '';
+  const name = typeof raw === 'string' ? raw.normalize('NFC').trim() : '';
   if (!name || [...name].length > 32 || /\p{Cc}/u.test(name)) fail('invalid_category_name');
-  if (state.categories.some((category) => category.id !== self && category.name.toLowerCase() === name.toLowerCase())) fail('category_name_taken');
+  if (state.categories.some((category) => category.id !== self && categoryKey(category.name) === categoryKey(name))) fail('category_name_taken');
   return name;
 }
 
