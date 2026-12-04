@@ -23,26 +23,6 @@ func mcpOutletTools() []mcpTool {
 				"and version (the Outlet's software version). Needs no arguments. Error: persistence_failed (503).",
 		},
 		{
-			Name:   "set_primary_domain",
-			Title:  "Set the primary domain",
-			Method: "PUT",
-			Path:   "/api/v1/outlet",
-			Body: sObject("The new primary domain and, optionally, its DNS mode.", schema{
-				"domain": sString(domainName),
-				"mode":   domainMode("Optional DNS mode. Omit to keep the current one (a first domain starts as 'hosts')."),
-			}, "domain"),
-			Description: "Sets the primary domain, the one the management host lives under, or replaces it with another. " +
-				"The management host admin_hostname is '<label>.<domain>' with a label made once and kept, so it moves with the domain: the console and Connectors then need DNS and a certificate for the new host before they can reach the Outlet there. " +
-				"Replacing an existing domain is refused while any public address (route) exists; to change only the DNS mode, send the same domain with a mode (set_domain_mode does the same). " +
-				"Caddy's configuration is rewritten, the management host's saved rate-limit rules follow it, and a default tunnel address follows the domain: Connectors get a new configuration revision and reconnect. " +
-				"Returns the Outlet object, as get_outlet does. " +
-				"Errors: invalid_domain (400), invalid_domain_mode (400), domain_from_environment (409: the deployment fixes the primary domain; only its mode can change), " +
-				"admin_hostname_taken (409: a public address already uses the new management host), domain_has_routes (409: delete every route first), " +
-				"domain_exists (409: overlaps an additional domain), proxy_reconcile_failed or persistence_failed (503).",
-			Destructive: true,
-			Idempotent:  true,
-		},
-		{
 			Name:   "add_domain",
 			Title:  "Add a domain",
 			Method: "POST",

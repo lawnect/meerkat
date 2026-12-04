@@ -59,7 +59,9 @@ func (s *Store) mcpView(r *http.Request) (mcpView, error) {
 	for _, key := range keys {
 		view.Keys = append(view.Keys, mcpKeyView{MCPKey: key, Expired: key.Expired(now)})
 	}
-	if ip, _ := requestOrigin(r); ip != "" {
+	// On the local admin port the address is the SSH tunnel's or Docker's,
+	// not one an AI client would come from.
+	if ip, public := requestOrigin(r); public && ip != "" {
 		if addRange := clientRange(ip); addRange != "" {
 			view.Client, view.ClientRange, view.ClientShared = &ip, &addRange, sharedClient(r, ip)
 		}

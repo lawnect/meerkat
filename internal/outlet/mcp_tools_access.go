@@ -164,7 +164,8 @@ Errors: 400 invalid_request (a required field is missing), 400 invalid_access_to
 			Description: `Changes an access token's name and where it works (hosts and ranges). The value and the expiry stay, so clients keep using the same value. Send all three fields: ranges [] means from any client address. Narrowing the scope cuts off clients outside it at once.
 
 Answers the token like list_access_tokens shows it. Errors: 404 access_token_not_found (no token with that id: list_access_tokens), 400 invalid_access_token (a bad name, host or range), 400 invalid_request, 503 persistence_failed.`,
-			Idempotent: true,
+			Destructive: true,
+			Idempotent:  true,
 		},
 		{
 			Name:   "delete_access_token",
@@ -217,7 +218,8 @@ Errors: 400 invalid_ip_address (bad range, note or tags), 409 ip_address_taken (
 A tag that an access policy or the console IP limit uses must keep at least one entry: taking it off the last one is refused. Over MCP, an entry that carries a tag the administrators' console IP limit uses can't be changed, and no entry can be given such a tag (get_admin_access shows allowed_tags); that is done in the console.
 
 Errors: 404 ip_address_not_found, 400 invalid_ip_address, 409 ip_address_taken (another entry has this range), 409 ip_tag_in_use, 409 admin_access_locks_out, 403 mcp_console_tag, 400 invalid_request, 503 persistence_failed.`,
-			Idempotent: true,
+			Destructive: true,
+			Idempotent:  true,
 		},
 		{
 			Name:   "delete_ip_address",

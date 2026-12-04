@@ -141,10 +141,8 @@ func (s *Store) revokeAdminSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	// Who asked is read first: afterwards no session vouches for them.
 	caller, _ := s.sessionAdmin(r)
-	// MCP keys act for administrators too, so they end with the sessions
-	// (RevokeAllSessions deletes them as well; this counts those that worked).
-	keys, _ := s.control.DeleteAllMCPKeys(r.Context(), s.now())
-	revoked, err := s.control.RevokeAllSessions(r.Context())
+	// MCP keys act for administrators too, so they end with the sessions.
+	revoked, keys, err := s.control.RevokeAllSessions(r.Context())
 	// Even when revoking failed, the next request asks the database.
 	s.sessions.revokeAll()
 	if err != nil {

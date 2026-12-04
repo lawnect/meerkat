@@ -153,7 +153,8 @@ var mcpToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 // mcpCatalog lists every tool. A route that isn't here can't be called over
 // MCP: setup, sign-in, the administrators' own sign-in security (single
 // sign-on, the login code and the Telegram bot it goes through, the console
-// IP limit, ending sessions), MCP itself, and file downloads.
+// IP limit, ending sessions), where the console lives (the primary domain,
+// which moves the management host), MCP itself, and file downloads.
 func mcpCatalog() []mcpTool {
 	var tools []mcpTool
 	for _, section := range [][]mcpTool{mcpOutletTools(), mcpTunnelTools(), mcpAccessTools(), mcpSecurityTools(), mcpObserveTools(), mcpAlertTools()} {
@@ -180,6 +181,9 @@ var mcpExcluded = []string{
 	"PUT /api/v1/alerts/telegram",
 	"POST /api/v1/alerts/telegram/test",
 	"DELETE /api/v1/alerts/telegram",
+	// Replacing the primary domain moves the management host, and with it the
+	// console administrators sign in to.
+	"PUT /api/v1/outlet",
 	"GET /api/v1/mcp",
 	"PUT /api/v1/mcp",
 	"POST /api/v1/mcp/keys",

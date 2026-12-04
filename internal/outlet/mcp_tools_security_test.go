@@ -44,11 +44,11 @@ func TestMCPAccessAndSecurityTools(t *testing.T) {
 		if !settings.Enabled || settings.PerIP.RPS != 300 || len(settings.Endpoints) != 1 || settings.Endpoints[0].Host != m.host || settings.Endpoints[0].PathPrefix != "/api/v1/session" {
 			t.Fatalf("defaults = %+v", settings)
 		}
-		settings.PerIP = control.Limit{RPS: 120, Burst: 400}
-		settings.Endpoints = append(settings.Endpoints, control.EndpointLimit{Host: "*", PathPrefix: "/login", RPS: 5, Burst: 10, Per: control.RateEndpointIP})
+		settings.PerIP = control.Limit{RPS: 600, Burst: 2000}
+		settings.Endpoints = append(settings.Endpoints, control.EndpointLimit{Host: "app.example.com", PathPrefix: "/login", RPS: 5, Burst: 10, Per: control.RateEndpointIP})
 		var saved control.RateLimitSettings
 		decodeTool(t, calls.must(t, m, "update_rate_limits", body(settings)), &saved)
-		if saved.PerIP.RPS != 120 || len(saved.Endpoints) != 2 {
+		if saved.PerIP.RPS != 600 || len(saved.Endpoints) != 2 {
 			t.Fatalf("saved = %+v", saved)
 		}
 		var again control.RateLimitSettings
@@ -56,9 +56,37 @@ func TestMCPAccessAndSecurityTools(t *testing.T) {
 		if !reflect.DeepEqual(again, saved) {
 			t.Errorf("get after update = %+v, want %+v", again, saved)
 		}
-		settings.PerSubnet = control.Limit{RPS: 50, Burst: 10}
+		// What reaches the admin console stays with the console.
+		for name, change := range map[string]func(s *control.RateLimitSettings){
+			"lower per_ip":   func(s *control.RateLimitSettings) { s.PerIP = control.Limit{RPS: 1, Burst: 1} },
+			"lower burst":    func(s *control.RateLimitSettings) { s.PerSubnet.Burst-- },
+			"per_address on": func(s *control.RateLimitSettings) { s.PerAddress = control.Limit{RPS: 10, Burst: 10} },
+			"off":            func(s *control.RateLimitSettings) { s.Enabled = false },
+			"rule for every host": func(s *control.RateLimitSettings) {
+				s.Endpoints = append(s.Endpoints, control.EndpointLimit{Host: "*", PathPrefix: "/", RPS: 1, Burst: 1, Per: control.RateEndpointIP})
+			},
+			"rule for the console": func(s *control.RateLimitSettings) {
+				s.Endpoints = append(s.Endpoints, control.EndpointLimit{Host: m.host, PathPrefix: "/api/v1/mcp", RPS: 1, Burst: 1, Per: control.RateEndpointTotal})
+			},
+			"login rule dropped": func(s *control.RateLimitSettings) { s.Endpoints = s.Endpoints[1:] },
+			"login rule raised":  func(s *control.RateLimitSettings) { s.Endpoints[0].RPS, s.Endpoints[0].Burst = 1000, 1000 },
+		} {
+			changed := saved
+			changed.Endpoints = slices.Clone(saved.Endpoints)
+			change(&changed)
+			if text, isError := m.call(t, "update_rate_limits", body(changed)); !isError || !strings.Contains(text, "mcp_console_limits") {
+				t.Errorf("%s: %q", name, text)
+			}
+		}
+		// Turning a bucket off or raising it is fine.
+		settings = saved
+		settings.PerSubnet = control.Limit{}
+		calls.must(t, m, "update_rate_limits", body(settings))
+		settings.PerIP = control.Limit{RPS: 50, Burst: 10}
 		calls.fails(t, m, "update_rate_limits", body(settings), "invalid_rate_limit")
 		calls.fails(t, m, "update_rate_limits", body(map[string]any{"enabled": true}), "invalid_request")
+		// A bucket without both values would read as off.
+		calls.fails(t, m, "update_rate_limits", body(map[string]any{"enabled": true, "per_ip": map[string]any{}, "per_subnet": saved.PerSubnet, "per_address": saved.PerAddress, "endpoints": saved.Endpoints}), "invalid_request")
 	})
 
 	t.Run("connection limits", func(t *testing.T) {
@@ -81,6 +109,21 @@ func TestMCPAccessAndSecurityTools(t *testing.T) {
 		}
 		limits.IdleTimeoutSeconds = 2
 		calls.fails(t, m, "update_connection_limits", body(limits), "invalid_connection_limits")
+		// What reaches the admin console can be loosened, not tightened.
+		limits = saved
+		for name, change := range map[string]func(l *control.ConnectionLimits){
+			"fewer at once per client": func(l *control.ConnectionLimits) { l.PerIPConcurrent = 1 },
+			"shorter idle timeout":     func(l *control.ConnectionLimits) { l.IdleTimeoutSeconds = 5 },
+			"faster minimum upload":    func(l *control.ConnectionLimits) { l.MinUploadKBPerSecond = 1000 },
+		} {
+			changed := limits
+			change(&changed)
+			if text, isError := m.call(t, "update_connection_limits", body(changed)); !isError || !strings.Contains(text, "mcp_console_limits") {
+				t.Errorf("%s: %q", name, text)
+			}
+		}
+		limits.PerIPConcurrent, limits.MinUploadKBPerSecond = 2048, 0
+		calls.must(t, m, "update_connection_limits", body(limits))
 		raw := map[string]any{"max_upload_mb": 1, "per_ip_concurrent": 1, "total_concurrent": 1, "idle_timeout_seconds": 30, "min_upload_kb_per_second": 1, "hosts": []any{},
 			"response_timeout_seconds": 60, "response_timeouts": []any{}, "request_timeout_minutes": 60, "request_timeouts": []any{map[string]any{"host": "a.example.com"}}}
 		calls.fails(t, m, "update_connection_limits", body(raw), "invalid_request")

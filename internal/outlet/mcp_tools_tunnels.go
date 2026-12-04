@@ -28,7 +28,7 @@ func mcpTunnelTools() []mcpTool {
 			Path:   "/api/v1/connectors",
 			Description: "Lists every tunnel and every category. Call it to find tunnel IDs (the console calls a Connector a tunnel). It takes no arguments and isn't paged. " +
 				"Returns {connectors: [{id, name, display_name, description, category_id ('' when uncategorized), status, created_at, last_seen? (RFC 3339), version? (the Connector release from its last heartbeat)}], categories: [{id, name, created_at}] (by name)}. " +
-				"status: 'draft' (no Connector has enrolled yet: the token was never issued or never used), 'connected' (the Connector answered within the last 15 seconds), 'stale' (15 to 60 seconds ago), 'disconnected' (over 60 seconds ago, or silent since the Outlet last started). " +
+				"status: 'draft' (no Connector has enrolled with the current token: none was issued or used yet, or issue_tunnel_token with reset=true replaced it), 'connected' (the Connector answered within the last 15 seconds), 'stale' (15 to 60 seconds ago), 'disconnected' (over 60 seconds ago, or silent since the Outlet last started). " +
 				"A tunnel's services and public addresses aren't included: use list_services and list_routes. Error: persistence_failed (503).",
 		},
 		{
@@ -186,7 +186,8 @@ func mcpTunnelTools() []mcpTool {
 				configChange + " " +
 				"Returns the service {id, connector_id, name, protocol, target, enabled, observed_status, created_at, updated_at}. " +
 				"Errors: invalid_service (400: bad target), service_not_found (404: no such service on this tunnel), service_target_taken (409: another service of the tunnel has it), proxy_reconcile_failed or persistence_failed (503).",
-			Idempotent: true,
+			Destructive: true,
+			Idempotent:  true,
 		},
 		{
 			Name:   "delete_service",

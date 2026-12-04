@@ -686,7 +686,7 @@ func (s *Store) recoverAdmin(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, "email", "password") {
 		return
 	}
-	admin, err := s.control.RecoverAdmin(r.Context(), s.config.AdminTokenHash, bearer(r), req.Email, req.Password)
+	admin, keys, err := s.control.RecoverAdmin(r.Context(), s.config.AdminTokenHash, bearer(r), req.Email, req.Password)
 	if errors.Is(err, control.ErrInvalidCredentials) {
 		fail(w, r, 401, "invalid_setup_credential")
 		return
@@ -699,7 +699,12 @@ func (s *Store) recoverAdmin(w http.ResponseWriter, r *http.Request) {
 	// the cache must not go on believing them.
 	s.sessions.revokeAdmins([]string{admin.ID})
 	s.setupDone.Store(true)
-	s.audit(r, "setup.admin_recover", control.AuditEntry{ActorID: admin.ID, ActorEmail: admin.Email, ResourceType: "admin", ResourceID: admin.ID})
+	// Its MCP keys went with the sessions; the entry counts those that worked.
+	var detail map[string]any
+	if keys > 0 {
+		detail = map[string]any{"mcp_keys_revoked": keys}
+	}
+	s.audit(r, "setup.admin_recover", control.AuditEntry{ActorID: admin.ID, ActorEmail: admin.Email, ResourceType: "admin", ResourceID: admin.ID, Detail: detail})
 	reply(w, 200, map[string]string{"status": "recovered"})
 }
 

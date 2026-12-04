@@ -97,12 +97,12 @@ func TestMCPOutletAndTunnelTools(t *testing.T) {
 		c.refused(t, "primary_domain", "remove_domain", map[string]any{"domain": "example.com"})
 		c.refused(t, "domain_not_found", "remove_domain", map[string]any{"domain": "extra.invalid"})
 
-		// The primary domain keeps its management host when only its mode changes.
-		c.into(t, &outlet, "set_primary_domain", toolBody(map[string]any{"domain": "example.com", "mode": "wildcard"}))
+		// The primary domain keeps its management host when only its mode
+		// changes; replacing it is the console's (it moves the console).
+		c.into(t, &outlet, "set_domain_mode", map[string]any{"domain": "example.com", "body": map[string]any{"mode": "wildcard"}})
 		if outlet.Domain != "example.com" || outlet.AdminHostname != m.host || outlet.Modes["example.com"] != "wildcard" {
-			t.Fatalf("after set_primary_domain = %+v", outlet)
+			t.Fatalf("after set_domain_mode on the primary domain = %+v", outlet)
 		}
-		c.refused(t, "invalid_domain", "set_primary_domain", toolBody(map[string]any{"domain": "Not A Domain"}))
 
 		// The tunnel address: test it, set one of our own, go back to the default.
 		m.store.dialTCP = func(context.Context, string) (net.Conn, error) {
@@ -353,8 +353,8 @@ func TestMCPOutletAndTunnelTools(t *testing.T) {
 
 func TestMCPOutletAndTunnelToolsAreDescribed(t *testing.T) {
 	tools := append(mcpOutletTools(), mcpTunnelTools()...)
-	if len(tools) != 26 {
-		t.Errorf("%d tools, want 26", len(tools))
+	if len(tools) != 25 {
+		t.Errorf("%d tools, want 25", len(tools))
 	}
 	for _, tool := range tools {
 		if n := len(tool.Description); n < 300 || n > 1500 {

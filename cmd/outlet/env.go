@@ -21,6 +21,7 @@ import (
 //	MEERKAT_PASSWORD_LOGIN                        false: public addresses use SSO only
 //	MEERKAT_TELEGRAM_BOT_TOKEN, MEERKAT_TELEGRAM_CHAT_ID, MEERKAT_TELEGRAM_ENABLED
 //	MEERKAT_ADMIN_IP_LIMIT                        false: lift the console's admin IP limit
+//	MEERKAT_MCP                                   true: make the MCP endpoint for AI clients available
 //
 // Lists are separated by commas or spaces. A missing or invalid value never
 // stops the Outlet, which keeps tunnels running: that setting is left out

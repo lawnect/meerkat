@@ -9,7 +9,7 @@ func TestRevokeAllSessionsEndsEveryAdministratorsSessions(t *testing.T) {
 	ctx := context.Background()
 	db, admin := openSessionsDB(t)
 	code := "c6G_g2sYmBLBmx4TVQP6SyA1kE0MbeKIG-hKDmevtqY"
-	other, err := db.RecoverAdmin(ctx, hashToken(code), code, "other@example.com", "another correct horse staple")
+	other, _, err := db.RecoverAdmin(ctx, hashToken(code), code, "other@example.com", "another correct horse staple")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +21,7 @@ func TestRevokeAllSessionsEndsEveryAdministratorsSessions(t *testing.T) {
 		}
 		tokens = append(tokens, session.Token)
 	}
-	n, err := db.RevokeAllSessions(ctx)
+	n, _, err := db.RevokeAllSessions(ctx)
 	if err != nil || n != 3 {
 		t.Fatalf("revoked %d, %v", n, err)
 	}
@@ -30,7 +30,7 @@ func TestRevokeAllSessionsEndsEveryAdministratorsSessions(t *testing.T) {
 			t.Fatalf("session %d is still live", i)
 		}
 	}
-	if n, err := db.RevokeAllSessions(ctx); err != nil || n != 0 {
+	if n, _, err := db.RevokeAllSessions(ctx); err != nil || n != 0 {
 		t.Fatalf("again: revoked %d, %v", n, err)
 	}
 	if _, err := db.Login(ctx, admin.Email, "correct horse battery staple"); err != nil {
@@ -42,7 +42,7 @@ func TestRevokeAdminSessionsEndsOnlyTheNamedAdministrators(t *testing.T) {
 	ctx := context.Background()
 	db, admin := openSessionsDB(t)
 	code := "c6G_g2sYmBLBmx4TVQP6SyA1kE0MbeKIG-hKDmevtqY"
-	other, err := db.RecoverAdmin(ctx, hashToken(code), code, "other@example.com", "another correct horse staple")
+	other, _, err := db.RecoverAdmin(ctx, hashToken(code), code, "other@example.com", "another correct horse staple")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,13 +54,13 @@ func TestRevokeAdminSessionsEndsOnlyTheNamedAdministrators(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := db.RevokeAdminSessions(ctx, []string{admin.ID, "nobody"}); err != nil || n != 1 {
+	if n, _, err := db.RevokeAdminSessions(ctx, []string{admin.ID, "nobody"}); err != nil || n != 1 {
 		t.Fatalf("revoked %d, %v", n, err)
 	}
 	if live(t, db, mine.Token) || !live(t, db, theirs.Token) {
 		t.Fatal("wrong sessions ended")
 	}
-	if n, err := db.RevokeAdminSessions(ctx, nil); err != nil || n != 0 {
+	if n, _, err := db.RevokeAdminSessions(ctx, nil); err != nil || n != 0 {
 		t.Fatalf("no one: revoked %d, %v", n, err)
 	}
 }

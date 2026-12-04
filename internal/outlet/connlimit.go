@@ -584,6 +584,20 @@ func (s *Store) putConnectionLimits(w http.ResponseWriter, r *http.Request) {
 		req.RequestTimeouts[i] = control.HostRequestTimeout(h)
 	}
 	s.saving.Lock()
+	if _, ok := mcpCallerFrom(r.Context()); ok {
+		// Read under the lock, so the comparison is with what gets replaced.
+		// Limits that aren't valid aren't refused here: saving them fails.
+		before, err := s.control.ConnectionLimits(r.Context())
+		if after, valid := req.Normalize(); err != nil || (valid && connectionLimitsReachConsole(before, after)) {
+			s.saving.Unlock()
+			if err != nil {
+				fail(w, r, 503, "persistence_failed")
+			} else {
+				fail(w, r, 403, "mcp_console_limits")
+			}
+			return
+		}
+	}
 	saved, err := s.control.SetConnectionLimits(r.Context(), req, s.now())
 	if err == nil {
 		err = s.reloadConnectionLimits(context.WithoutCancel(r.Context()))

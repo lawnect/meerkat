@@ -276,7 +276,9 @@ func TestMCPTransportRules(t *testing.T) {
 		status int
 	}{
 		{"notification", m.key, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, nil, 202},
-		{"batch", m.key, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`, nil, 400},
+		{"batch of a later revision", m.key, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`, map[string]string{"MCP-Protocol-Version": "2025-06-18"}, 400},
+		{"empty batch", m.key, `[]`, nil, 400},
+		{"batch of notifications", m.key, `[{"jsonrpc":"2.0","method":"notifications/initialized"}]`, nil, 202},
 		{"not JSON", m.key, `{`, nil, 400},
 		{"wrong version", m.key, `{"jsonrpc":"1.0","id":1,"method":"ping"}`, nil, 400},
 		{"object ID", m.key, `{"jsonrpc":"2.0","id":{},"method":"ping"}`, nil, 400},
@@ -429,7 +431,7 @@ func TestMCPCannotReachExcludedRoutes(t *testing.T) {
 		// the route it reaches isn't the one its caller names.
 		caller := &mcpCaller{key: control.MCPKey{ID: "k", Name: "k", Access: control.MCPWrite}, admin: control.Admin{ID: "a"}}
 		r := httptest.NewRequest("POST", mcpPath, nil)
-		result := m.store.callMCPTool(r, api, caller, tool, map[string]json.RawMessage{"body": json.RawMessage(`{}`)})
+		result := m.store.callMCPTool(httptest.NewRecorder(), r, api, caller, tool, map[string]json.RawMessage{"body": json.RawMessage(`{}`)})
 		if result["isError"] != true {
 			t.Errorf("%s was reached: %v", route, result)
 		}
@@ -442,7 +444,7 @@ func TestMCPToolArgumentsStayInTheirRoute(t *testing.T) {
 		tool := mcpTool{Name: "list_services", Method: "GET", Path: "/api/v1/connectors/{id}/services", Params: []mcpParam{pathParam("id", "Tunnel ID")}}
 		caller := &mcpCaller{key: control.MCPKey{Access: control.MCPWrite}}
 		r := httptest.NewRequest("POST", mcpPath, nil)
-		if result := m.store.callMCPTool(r, m.store.apiMux(), caller, tool, map[string]json.RawMessage{"id": mustJSON(t, bad)}); result["isError"] != true {
+		if result := m.store.callMCPTool(httptest.NewRecorder(), r, m.store.apiMux(), caller, tool, map[string]json.RawMessage{"id": mustJSON(t, bad)}); result["isError"] != true {
 			t.Errorf("path value %q was accepted", bad)
 		}
 	}
@@ -494,5 +496,123 @@ func TestMCPReadKeyCantWrite(t *testing.T) {
 		if reply.Error == nil || !strings.Contains(reply.Error.Message, "can only read") {
 			t.Errorf("%s with a read key = %+v", tool.Name, reply)
 		}
+	}
+}
+
+// 2025-03-26 clients may batch messages; the answer holds a response for
+// each request, in order, and none for notifications.
+func TestMCPBatchesOf20250326(t *testing.T) {
+	m := newMCPFixture(t)
+	for _, header := range []string{"", "2025-03-26"} {
+		r := httptest.NewRequest("POST", mcpPath, strings.NewReader(`[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"get_outlet","arguments":{}}},{"jsonrpc":"1.0","id":3,"method":"ping"}]`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+m.key)
+		if header != "" {
+			r.Header.Set("MCP-Protocol-Version", header)
+		}
+		w := httptest.NewRecorder()
+		m.store.Handler().ServeHTTP(w, r)
+		var replies []rpcReply
+		if err := json.Unmarshal(w.Body.Bytes(), &replies); err != nil || w.Code != 200 || len(replies) != 3 {
+			t.Fatalf("%q: %d %s", header, w.Code, w.Body.String())
+		}
+		if string(replies[0].ID) != "1" || string(replies[1].ID) != `"b"` || replies[1].Error != nil || string(replies[2].ID) != "null" || replies[2].Error == nil || replies[2].Error.Code != rpcInvalidRequest {
+			t.Errorf("%q: replies %s", header, w.Body.String())
+		}
+	}
+	tooMany := "[" + strings.TrimSuffix(strings.Repeat(`{"jsonrpc":"2.0","id":1,"method":"ping"},`, mcpMaxBatch+1), ",") + "]"
+	if w := m.post(m.key, tooMany); w.Code != 400 {
+		t.Errorf("%d messages = %d", mcpMaxBatch+1, w.Code)
+	}
+}
+
+// An error about a message whose ID isn't known names id null, as JSON-RPC
+// asks.
+func TestMCPErrorsWithoutAnIDNameNull(t *testing.T) {
+	m := newMCPFixture(t)
+	for _, body := range []string{`{`, `{"jsonrpc":"2.0","id":{},"method":"ping"}`} {
+		w := m.post(m.key, body)
+		var reply map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || string(reply["id"]) != "null" {
+			t.Errorf("%s: %s", body, w.Body.String())
+		}
+	}
+	if w := m.post("", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); !strings.Contains(w.Body.String(), `"id":null`) {
+		t.Errorf("refused key: %s", w.Body.String())
+	}
+}
+
+// A handler that extends the connection's write deadline (a log search
+// longer than the server's write timeout) can do so from a tool call too.
+func TestMCPToolCallsCanExtendTheDeadline(t *testing.T) {
+	outer := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	recorder := &mcpRecorder{header: http.Header{}, limit: mcpMaxResult, outer: outer}
+	at := time.Now().Add(time.Minute)
+	if err := http.NewResponseController(recorder).SetWriteDeadline(at); err != nil || !outer.write.Equal(at) {
+		t.Fatalf("write deadline: %v, outer %v", err, outer.write)
+	}
+	if err := http.NewResponseController(recorder).SetReadDeadline(at); err != nil || !outer.read.Equal(at) {
+		t.Fatalf("read deadline: %v, outer %v", err, outer.read)
+	}
+}
+
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	read, write time.Time
+}
+
+func (d *deadlineWriter) SetWriteDeadline(t time.Time) error { d.write = t; return nil }
+func (d *deadlineWriter) SetReadDeadline(t time.Time) error  { d.read = t; return nil }
+
+// "Add current IP" only offers the address an AI client on the internet
+// would come from: on the local admin port it would be the SSH tunnel's or
+// Docker's.
+func TestMCPViewOffersTheClientOnlyOnPublicAddresses(t *testing.T) {
+	m := newMCPFixture(t)
+	local := httptest.NewRequest("GET", "/api/v1/mcp", nil)
+	view, err := m.store.mcpView(local)
+	if err != nil || view.Client != nil || view.ClientRange != nil {
+		t.Fatalf("local = %v %v, %v", view.Client, view.ClientRange, err)
+	}
+	public := local.WithContext(context.WithValue(local.Context(), originKey{}, publicOrigin{ip: "203.0.113.5"}))
+	view, err = m.store.mcpView(public)
+	if err != nil || view.Client == nil || *view.Client != "203.0.113.5" || *view.ClientRange != "203.0.113.5" {
+		t.Fatalf("public = %v %v, %v", view.Client, view.ClientRange, err)
+	}
+}
+
+// Recovering an administrator's access ends their MCP keys, and the audit
+// entry says how many still worked.
+func TestMCPKeysEndWithRecovery(t *testing.T) {
+	m := newMCPFixture(t)
+	// The database counts the keys that still work by its own clock.
+	m.clock.t = time.Now()
+	login := request(m.store.Handler(), "POST", "/api/v1/session", "", adminLogin)
+	m.store.background.Wait()
+	m.cookie = sessionCookie(t, login)
+	live := m.issueKey(t, control.MCPRead, []string{"192.0.2.1"}, 1)
+	w := request(m.store.Handler(), "POST", "/api/v1/setup/recover", m.admin, map[string]any{"email": "admin@example.com", "password": "a new correct horse battery"})
+	if w.Code != 200 {
+		t.Fatalf("recover = %d %s", w.Code, w.Body.String())
+	}
+	if w := m.post(live, `{"jsonrpc":"2.0","id":1,"method":"ping"}`); w.Code != 401 || !strings.Contains(w.Body.String(), "doesn't exist") {
+		t.Errorf("key after recovery = %d %s", w.Code, w.Body.String())
+	}
+	m.store.journal.flush()
+	events, _, err := m.db.Audit(context.Background(), control.AuditFilter{Action: "setup.admin_recover", Limit: 5})
+	if err != nil || len(events) != 1 || !strings.Contains(string(events[0].Detail), `"mcp_keys_revoked":1`) {
+		t.Fatalf("audit = %+v %v", events, err)
+	}
+}
+
+// Single sign-on changes that end an administrator's MCP keys say so in the
+// audit entry, even when they ended no session.
+func TestSSOSessionsDetailCountsKeys(t *testing.T) {
+	detail := ssoSessionsDetail(nil, ssoRevoked{keys: 2, reasons: []string{"not_allowed"}})
+	if detail["mcp_keys_revoked"] != 2 || detail["sessions_revoked"] != 0 {
+		t.Fatalf("detail = %v", detail)
+	}
+	if detail := ssoSessionsDetail(nil, ssoRevoked{reasons: []string{"not_allowed"}}); detail != nil {
+		t.Fatalf("nothing ended: %v", detail)
 	}
 }

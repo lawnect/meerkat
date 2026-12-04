@@ -38,6 +38,9 @@ const (
 	mcpMaxRequest = 1 << 20
 	// mcpMaxResult bounds what one tool call returns to the model.
 	mcpMaxResult = 1 << 20
+	// mcpMaxBatch bounds the messages of a 2025-03-26 batch, and with
+	// mcpMaxResult the size of its answer.
+	mcpMaxBatch = 16
 	// mcpTouchEvery is how often a key's last use is written.
 	mcpTouchEvery = time.Minute
 	// mcpLatestVersion is the protocol revision offered to clients asking
@@ -65,7 +68,7 @@ Rules of thumb:
 - Destructive tools (delete_*, revoke/release, replacing a list) take effect at once for real users and can't be undone from here; confirm with the person you're working for first.
 - New public addresses are open to the internet until an access policy covers them; say so, and never widen access without the person's say-so.
 - Run tokens and access token values appear once, in the create answer: hand them to the person and don't repeat them.
-- Read-only keys see only read tools. Some console functions aren't available over MCP at all: administrator sign-in security (SSO, login codes, Telegram bot, console IP limit and its address book tags, ending sessions), MCP keys, setup and file downloads.`
+- Read-only keys see only read tools. Some console functions aren't available over MCP at all: administrator sign-in security (SSO, login codes, Telegram bot, console IP limit and its address book tags, ending sessions), replacing the primary domain, tightening the limits that also apply to the console, MCP keys, setup and file downloads.`
 
 // mcpCallerKey marks, in a request's context, an admin API request an MCP
 // tool call makes. Only the MCP endpoint sets it, so no header can forge it.
@@ -118,8 +121,10 @@ const (
 	rpcUnauthorized = -32001
 )
 
-func writeRPC(w http.ResponseWriter, status int, id json.RawMessage, result any, rpcErr *rpcError) {
-	body := map[string]any{"jsonrpc": "2.0"}
+// rpcResponse is the response to a request with id; an error about a
+// message whose id isn't known carries id null.
+func rpcResponse(id json.RawMessage, result any, rpcErr *rpcError) map[string]any {
+	body := map[string]any{"jsonrpc": "2.0", "id": nil}
 	if len(id) > 0 {
 		body["id"] = id
 	}
@@ -128,9 +133,17 @@ func writeRPC(w http.ResponseWriter, status int, id json.RawMessage, result any,
 	} else {
 		body["result"] = result
 	}
+	return body
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func writeRPC(w http.ResponseWriter, status int, id json.RawMessage, result any, rpcErr *rpcError) {
+	writeJSON(w, status, rpcResponse(id, result, rpcErr))
 }
 
 // mcpRefused answers a request whose key doesn't let it in.
@@ -182,32 +195,64 @@ func (s *Store) mcpHandler(api http.Handler) http.HandlerFunc {
 		}
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) > 0 && trimmed[0] == '[' {
-			writeRPC(w, http.StatusBadRequest, nil, nil, &rpcError{Code: rpcInvalidRequest, Message: "JSON-RPC batches aren't supported"})
+			// Only 2025-03-26 has batches; a client of it may not send the
+			// version header, which came later.
+			if version := r.Header.Get("MCP-Protocol-Version"); version != "" && version != "2025-03-26" {
+				writeRPC(w, http.StatusBadRequest, nil, nil, &rpcError{Code: rpcInvalidRequest, Message: "JSON-RPC batches belong to MCP 2025-03-26, not " + version})
+				return
+			}
+			var batch []json.RawMessage
+			if json.Unmarshal(trimmed, &batch) != nil {
+				writeRPC(w, http.StatusBadRequest, nil, nil, &rpcError{Code: rpcParseError, Message: "the body isn't a JSON-RPC batch"})
+				return
+			}
+			if len(batch) == 0 || len(batch) > mcpMaxBatch {
+				writeRPC(w, http.StatusBadRequest, nil, nil, &rpcError{Code: rpcInvalidRequest, Message: fmt.Sprintf("a batch holds 1 to %d messages", mcpMaxBatch)})
+				return
+			}
+			responses := []map[string]any{}
+			for _, one := range batch {
+				if response, _ := s.mcpMessage(w, r, api, caller, byName, tools, one); response != nil {
+					responses = append(responses, response)
+				}
+			}
+			if len(responses) == 0 {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			writeJSON(w, http.StatusOK, responses)
 			return
 		}
-		var msg rpcMessage
-		if err := json.Unmarshal(trimmed, &msg); err != nil {
-			writeRPC(w, http.StatusBadRequest, nil, nil, &rpcError{Code: rpcParseError, Message: "the body isn't a JSON-RPC message"})
+		response, status := s.mcpMessage(w, r, api, caller, byName, tools, trimmed)
+		if response == nil {
+			w.WriteHeader(status)
 			return
 		}
-		if msg.JSONRPC != "2.0" || !validRPCID(msg.ID) {
-			writeRPC(w, http.StatusBadRequest, nil, nil, &rpcError{Code: rpcInvalidRequest, Message: "not a JSON-RPC 2.0 request"})
-			return
-		}
-		if msg.Method == "" {
-			// A response or an error from the client: the server never asks
-			// it anything, so there is nothing it could answer.
-			writeRPC(w, http.StatusBadRequest, nil, nil, &rpcError{Code: rpcInvalidRequest, Message: "this server sends no requests to answer"})
-			return
-		}
-		if len(msg.ID) == 0 {
-			// Notifications (initialized, cancelled, …) need no answer.
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		result, rpcErr, status := s.mcpDispatch(r, api, caller, byName, tools, msg)
-		writeRPC(w, status, msg.ID, result, rpcErr)
+		writeJSON(w, status, response)
 	}
+}
+
+// mcpMessage answers one JSON-RPC message: its response, nil for a
+// notification, and the HTTP status the message would get on its own.
+func (s *Store) mcpMessage(w http.ResponseWriter, r *http.Request, api http.Handler, caller *mcpCaller, byName map[string]mcpTool, tools []mcpTool, raw []byte) (map[string]any, int) {
+	var msg rpcMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return rpcResponse(nil, nil, &rpcError{Code: rpcParseError, Message: "the body isn't a JSON-RPC message"}), http.StatusBadRequest
+	}
+	if msg.JSONRPC != "2.0" || !validRPCID(msg.ID) {
+		return rpcResponse(nil, nil, &rpcError{Code: rpcInvalidRequest, Message: "not a JSON-RPC 2.0 request"}), http.StatusBadRequest
+	}
+	if msg.Method == "" {
+		// A response or an error from the client: the server never asks
+		// it anything, so there is nothing it could answer.
+		return rpcResponse(nil, nil, &rpcError{Code: rpcInvalidRequest, Message: "this server sends no requests to answer"}), http.StatusBadRequest
+	}
+	if len(msg.ID) == 0 {
+		// Notifications (initialized, cancelled, …) need no answer.
+		return nil, http.StatusAccepted
+	}
+	result, rpcErr, status := s.mcpDispatch(w, r, api, caller, byName, tools, msg)
+	return rpcResponse(msg.ID, result, rpcErr), status
 }
 
 // validRPCID accepts a request's string or number ID, or none (notification).
@@ -289,7 +334,7 @@ func deref(s *string) string {
 
 // mcpDispatch answers one JSON-RPC request: the result, or an error and the
 // HTTP status to send it with.
-func (s *Store) mcpDispatch(r *http.Request, api http.Handler, caller *mcpCaller, byName map[string]mcpTool, tools []mcpTool, msg rpcMessage) (any, *rpcError, int) {
+func (s *Store) mcpDispatch(w http.ResponseWriter, r *http.Request, api http.Handler, caller *mcpCaller, byName map[string]mcpTool, tools []mcpTool, msg rpcMessage) (any, *rpcError, int) {
 	invalid := func(message string) (any, *rpcError, int) {
 		return nil, &rpcError{Code: rpcInvalidParams, Message: message}, http.StatusOK
 	}
@@ -339,7 +384,7 @@ func (s *Store) mcpDispatch(r *http.Request, api http.Handler, caller *mcpCaller
 		if tool.write() && caller.key.Access != control.MCPWrite {
 			return invalid("tool " + tool.Name + " changes data, and this MCP key can only read")
 		}
-		return s.callMCPTool(r, api, caller, tool, params.Arguments), nil, http.StatusOK
+		return s.callMCPTool(w, r, api, caller, tool, params.Arguments), nil, http.StatusOK
 	case "resources/list":
 		return map[string]any{"resources": []any{map[string]any{"uri": "meerkat://guide", "name": "guide", "title": "Meerkat guide for AI clients", "description": "How Meerkat fits together and how to use these tools", "mimeType": "text/markdown"}}}, nil, http.StatusOK
 	case "resources/templates/list":
@@ -380,7 +425,7 @@ func mcpText(text string, isError bool) map[string]any {
 
 // callMCPTool makes the tool's admin API request on the caller's behalf and
 // turns the answer into a tool result.
-func (s *Store) callMCPTool(r *http.Request, api http.Handler, caller *mcpCaller, tool mcpTool, args map[string]json.RawMessage) map[string]any {
+func (s *Store) callMCPTool(w http.ResponseWriter, r *http.Request, api http.Handler, caller *mcpCaller, tool mcpTool, args map[string]json.RawMessage) map[string]any {
 	path := tool.Path
 	query := url.Values{}
 	known := map[string]bool{}
@@ -435,7 +480,7 @@ func (s *Store) callMCPTool(r *http.Request, api http.Handler, caller *mcpCaller
 	if body != nil {
 		inner.Header.Set("Content-Type", "application/json")
 	}
-	recorder := &mcpRecorder{header: http.Header{}, limit: mcpMaxResult}
+	recorder := &mcpRecorder{header: http.Header{}, limit: mcpMaxResult, outer: w}
 	recorder.header.Set("X-Request-ID", Token())
 	api.ServeHTTP(recorder, inner)
 	return recorder.result()
@@ -461,13 +506,30 @@ func scalarArgument(raw json.RawMessage) (string, bool) {
 	return "", false
 }
 
-// mcpRecorder keeps an admin API answer, up to limit bytes of body.
+// mcpRecorder keeps an admin API answer, up to limit bytes of body. A
+// handler that needs longer than the server's write timeout (a log search)
+// moves the deadline of the connection the answer goes out on.
 type mcpRecorder struct {
 	header    http.Header
 	status    int
 	body      bytes.Buffer
 	limit     int
 	truncated bool
+	outer     http.ResponseWriter
+}
+
+func (m *mcpRecorder) SetWriteDeadline(t time.Time) error {
+	if m.outer == nil {
+		return http.ErrNotSupported
+	}
+	return http.NewResponseController(m.outer).SetWriteDeadline(t)
+}
+
+func (m *mcpRecorder) SetReadDeadline(t time.Time) error {
+	if m.outer == nil {
+		return http.ErrNotSupported
+	}
+	return http.NewResponseController(m.outer).SetReadDeadline(t)
 }
 
 func (m *mcpRecorder) Header() http.Header { return m.header }

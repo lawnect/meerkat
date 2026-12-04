@@ -191,7 +191,7 @@ func mcpObserveTools() []mcpTool {
 				"Event: `id`, `created_at` (RFC 3339 UTC), `actor_email` (the administrator; null when no one was signed in, such as an action with the setup token, some unknown visitors' attempts, or an action of the Outlet itself), " +
 				"`action` (such as connector.create, security.block_rules, session.login_failed, observe.log_settings, alert_rules.update), `resource_type`, `resource_id`, " +
 				"`source` (`public`: the console over the internet; `local`: the local admin port; `mcp`: an MCP tool call, acting for the administrator who issued the key, with `detail.mcp_key` and `detail.mcp_key_id` naming the key; `system`: the Outlet itself), " +
-				"`ip` (the client address; only for `public`, else null), `user_agent` (null if unknown), `detail` (action-specific JSON).\n" +
+				"`ip` (the client address for `public` entries and for `mcp` entries that came over the public admin address; null for `local`, `system` and MCP calls over the local admin port), `user_agent` (null if unknown), `detail` (action-specific JSON).\n" +
 				"Errors: 400 invalid_audit_query (limit or offset not a number or out of range, action over 64 bytes, q over 128 bytes); 503 persistence_failed.",
 		},
 	}

@@ -552,15 +552,46 @@ func (s *Store) getRateLimit(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, settings)
 }
 
+// rateLimitRequest is the body of PUT rate-limit. Each bucket needs both of
+// its keys: a missing one would read as zero, which turns the limit off.
+type rateLimitRequest struct {
+	control.RateLimitSettings
+	PerIP      rateLimitBucket `json:"per_ip"`
+	PerSubnet  rateLimitBucket `json:"per_subnet"`
+	PerAddress rateLimitBucket `json:"per_address"`
+}
+
+type rateLimitBucket control.Limit
+
+func (b *rateLimitBucket) UnmarshalJSON(data []byte) error {
+	type plain control.Limit
+	return decodeEntry(data, (*plain)(b), "rps", "burst")
+}
+
 func (s *Store) putRateLimit(w http.ResponseWriter, r *http.Request) {
 	if !s.alertsAdmin(w, r) {
 		return
 	}
-	var req control.RateLimitSettings
-	if !decode(w, r, &req, "enabled", "per_ip", "per_subnet", "per_address", "endpoints") {
+	var body rateLimitRequest
+	if !decode(w, r, &body, "enabled", "per_ip", "per_subnet", "per_address", "endpoints") {
 		return
 	}
+	req := body.RateLimitSettings
+	req.PerIP, req.PerSubnet, req.PerAddress = control.Limit(body.PerIP), control.Limit(body.PerSubnet), control.Limit(body.PerAddress)
 	s.saving.Lock()
+	if _, ok := mcpCallerFrom(r.Context()); ok {
+		// Read under the lock, so the comparison is with what gets replaced.
+		refused, err := s.rateLimitsReachConsole(r.Context(), req)
+		if err != nil || refused {
+			s.saving.Unlock()
+			if err != nil {
+				fail(w, r, 503, "persistence_failed")
+			} else {
+				fail(w, r, 403, "mcp_console_limits")
+			}
+			return
+		}
+	}
 	saved, err := s.control.SetRateLimit(r.Context(), req, s.now())
 	if err == nil {
 		err = s.reloadRateLimit(context.WithoutCancel(r.Context()))
@@ -579,6 +610,22 @@ func (s *Store) putRateLimit(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(raw, &detail)
 	s.audited(r, "security.rate_limit", "security", "rate_limit", detail)
 	reply(w, 200, saved)
+}
+
+// rateLimitsReachConsole reports whether saving req would change the rate
+// limits of the management host in a way MCP may not (see mcp_limits.go).
+// Settings that aren't valid aren't refused here: saving them fails anyway.
+func (s *Store) rateLimitsReachConsole(ctx context.Context, req control.RateLimitSettings) (bool, error) {
+	outlet, err := s.control.Outlet(ctx)
+	if err != nil {
+		return false, err
+	}
+	before, err := s.control.RateLimit(ctx, outlet.AdminHostname)
+	if err != nil {
+		return false, err
+	}
+	after, ok := req.Normalize()
+	return ok && rateLimitsReachConsole(before, after, outlet.AdminHostname), nil
 }
 
 // rateLimitAlerts reports a flood once per rateAlertEvery while it lasts.

@@ -8,7 +8,7 @@ You are connected to the MCP endpoint of a Meerkat **Outlet**. This guide explai
 - **Audit.** Every change is written to the append-only audit log with source `mcp`, the administrator's email, the client address and your key's name (`mcp_key`). Reads aren't logged. The log can't be edited or deleted by anyone through the API.
 - **Read or write key.** A read-only key lists only the read tools (`get_*`, `list_*`). A write key also lists the tools that change things. If a tool you expect is missing, your key is read-only.
 - **Lifetime and place.** Your key works for at most 24 hours from issue and only from the IP ranges the administrator allowed. When it expires, is deleted, or MCP is switched off in the console, calls fail with HTTP 401 or 403 from the endpoint itself: ask the person for a new key rather than retrying.
-- **What is out of reach.** The ways administrators sign in and stay in control aren't tools: administrator single sign-on (read-only: `get_admin_sso`), login codes and the Telegram bot that sends them and alerts, the console IP limit (read-only: `get_admin_access`) and IP address book entries carrying the tags it uses, ending administrator sessions, MCP itself and its keys, first-time setup, account recovery, CSV downloads and diagnostic traces. If the person asks for one of these, tell them to use the console.
+- **What is out of reach.** The ways administrators sign in and stay in control aren't tools: administrator single sign-on (read-only: `get_admin_sso`), login codes and the Telegram bot that sends them and alerts, the console IP limit (read-only: `get_admin_access`) and IP address book entries carrying the tags it uses, ending administrator sessions, replacing the primary domain (it moves the console), tightening the limits that apply to the console, MCP itself and its keys, first-time setup, account recovery, CSV downloads and diagnostic traces. If the person asks for one of these, tell them to use the console.
 
 ## 2. What Meerkat is
 
@@ -55,7 +55,7 @@ IDs are opaque strings. Always take them from a list or create answer (`list_tun
 
 ### Outlet and domains (`get_outlet`)
 
-- The **primary domain** decides the **management host** `admin_hostname`: a random 8-character label under it, such as `k7m2x9qa.example.com` (older installations keep `meerkat.<domain>`). The console, the Connector API and this endpoint live there. Changing the primary domain (`set_primary_domain`) moves the management host: the new host needs DNS and a certificate first, or the console, every Connector and you lose the Outlet. It is refused while any public address exists, and the deployment can pin it through the environment (`domain_source: environment`).
+- The **primary domain** decides the **management host** `admin_hostname`: a random 8-character label under it, such as `k7m2x9qa.example.com` (older installations keep `meerkat.<domain>`). The console, the Connector API and this endpoint live there. Replacing the primary domain would move the management host, so it isn't a tool: the person does it in the console. Its DNS mode can still change with `set_domain_mode`.
 - **Extra domains** (`add_domain`, `remove_domain`) let public addresses live under other domains. Domains can't overlap (equal, parent or child). A domain that still has addresses can't be removed.
 - The **DNS mode** of each domain (`set_domain_mode`) only changes the DNS guidance and what `check_domain_dns` checks: `wildcard` expects one `*.<domain>` record pointing at the Outlet (it doesn't cover names two or more labels deep), `hosts` expects a record for the management host and for each public address. Routing and certificates work the same in both. Certificates are issued by Caddy per hostname (HTTP-01) on the first HTTPS request.
 - The **tunnel address** (`set_tunnel_address`, `check_tunnel_address`) is the `host:port` Connectors dial for data tunnels; by default `<admin_hostname>:2333`. Changing it rewrites every Connector's configuration and they all reconnect. Loopback addresses are refused. The check runs from the Outlet only, so it can't prove a Connector's network reaches it.
@@ -76,7 +76,7 @@ IDs are opaque strings. Always take them from a list or create answer (`list_tun
    ```
 
    The container must share a Docker network with the apps (`docker network connect <app network> meerkat-<tunnel name>`), or use `--network host` for apps listening on the host's `127.0.0.1`. You can't run commands on that machine from here; give the person the command and the reasoning.
-5. **Status** (`list_tunnels`): `draft` (never enrolled), `connected` (heard from within 15 seconds), `stale` (15–60 seconds), `disconnected` (longer, or not since the Outlet restarted).
+5. **Status** (`list_tunnels`): `draft` (no Connector has enrolled with the current token: none issued or used yet, or replaced with `reset=true`), `connected` (heard from within 15 seconds), `stale` (15–60 seconds), `disconnected` (longer, or not since the Outlet restarted).
 6. `delete_tunnel` removes the tunnel with all its services and public addresses in one step and stops its Connector from working. Prefer deleting addresses first when the person may want them elsewhere.
 
 **Categories** (`create_tunnel_category`, `rename_tunnel_category`, `delete_tunnel_category`) are one-level folders in the console, at most 50. Deleting one leaves its tunnels uncategorized. They don't affect routing.
@@ -121,9 +121,9 @@ These protect the public addresses of tunnels; each tool's description says exac
 - **HSTS** (`get_hsts`): sends `Strict-Transport-Security` on public HTTPS unless the app sets its own.
 - **Tunnel port protection** (`get_tunnel_guard`): `limited` holds unknown clients of the rathole port to small limits, `strict` refuses them. A client becomes known after an authenticated Connector API request in the last 15 minutes or by being in `allowed`. `strict` can cut off a Connector that hasn't checked in yet.
 - **Block rules** (`get_block_rules`): answer 403 before a request reaches a tunnel when any of a rule's path conditions matches, for its hosts (empty means every public address). Built-in rules: honeypot and hidden files (on), scanners and unused paths (off). A rule with `ban` bans a client on its second hit within 10 minutes.
-- **Client bans** (`list_client_bans`, `update_client_ban_settings`, `release_client_bans`): bans last 1–10,080 minutes, live in memory (a restart clears them) and never apply to browsers or requests with a valid session or token; up to 50 exempt clients.
+- **Client bans** (`list_client_bans`, `update_client_ban_settings`, `release_client_bans`): bans last 1–10,080 minutes and live in memory (a restart clears them). Browsers and requests with a valid session or token never trigger a ban, but a banned client is refused everything, including the console. Up to 50 exempt clients are never banned.
 
-A too-strict value here locks out real visitors, Connectors or even the console. Lower limits stepwise and say what you changed.
+A too-strict value here locks out real visitors or Connectors. Lower limits stepwise and say what you changed. The rate limits and some connection limits also apply to the admin console on the management host, so over MCP they can be loosened but not tightened there: the rate limits' `enabled`, lower or newly enabled `per_ip`/`per_subnet`/`per_address` buckets, any change to endpoint rules for the management host or for `*` (the default rule protecting its sign-in path among them), and a lower or newly enabled `per_ip_concurrent` or `idle_timeout_seconds` or a higher `min_upload_kb_per_second` are refused with 403 `mcp_console_limits`. Tell the person to make such a change in the console.
 
 ### Observation
 
@@ -150,20 +150,20 @@ Alerts go to Telegram only, and only once an administrator has connected a bot i
 
 ## 6. Errors
 
-A tool answers the admin API's response as text. HTTP 4xx and 5xx come back as a tool error: `HTTP <status> <text>: {"error":"<code>", ...}`.
+A tool answers the admin API's response as text. HTTP 4xx and 5xx come back as a tool error (`isError: true`) with the text `HTTP <status> <text>: {"code":"<code>","request_id":"..."}`; the code is what matters. Missing, unexpected or malformed arguments are tool errors too, before any request is made.
 
 - **400** `invalid_*` or `invalid_request`: your arguments are wrong. Read the tool's description and the current state, then fix them. Unknown fields are refused.
-- **403**: not allowed. `mcp_console_tag` (an address book entry the console IP limit uses), `mcp_route_refused` (a tool can only reach its own route), or a protection the console has too.
+- **403**: not allowed. `mcp_console_tag` (an address book entry the console IP limit uses), `mcp_console_limits` (a limit change that would tighten the console's limits), `mcp_route_refused` (a tool can only reach its own route), or a protection the console has too.
 - **404** `*_not_found`: the ID doesn't exist (any more). List again.
 - **409**: a conflict with the current state, such as `hostname_taken`, `connector_name_taken`, `already_enrolled`, `access_policies_changed`, or a dependency (routes still on a service, a token still named by a policy). Resolve the cause; don't retry unchanged.
 - **503** `persistence_failed`, `*_reconcile_failed`, `tunnel_runtime_unconfigured`: the Outlet couldn't apply or store the change. Some of these roll back and some don't: read the state again before retrying, and report it.
-- A JSON-RPC error (not a tool error) means the call never reached the API: an unknown tool, a missing required argument, an unexpected argument, or a write tool with a read-only key.
+- A JSON-RPC error (not a tool error) means the call never reached the API: an unknown tool, `arguments` that aren't an object, or a write tool with a read-only key (code -32602).
 
 ## 7. Recipes
 
 ### Publish an app
 
-1. `get_outlet`: the domains, their DNS modes, `admin_hostname`, and whether a primary domain exists at all (without one, nothing can be public).
+1. `get_outlet`: the domains, their DNS modes, `admin_hostname`, and whether a primary domain exists at all (without one, nothing can be public; the person sets it in the console).
 2. `list_tunnels`: reuse the tunnel that runs next to the app if there is one. Otherwise `create_tunnel`.
 3. `create_service` with the target the Connector reaches (`app:3000`, or `127.0.0.1:3000` on a host-network Connector).
 4. New tunnel only: `issue_tunnel_token`, then give the person the install command (section 4) and the network advice. Wait until `list_tunnels` shows `connected`.

@@ -129,9 +129,16 @@ func TestMCPKeys(t *testing.T) {
 	if err != nil || len(keys) != MaxMCPKeys+1 || keys[0].CreatedAt != stampNano(later) {
 		t.Fatalf("keys = %d %v", len(keys), err)
 	}
-	// Expired keys leave the list a week after they expire.
-	if keys, _ := db.MCPKeys(ctx, now.Add(8*24*time.Hour)); len(keys) != 0 {
-		t.Fatalf("a week later = %d keys", len(keys))
+	// Expired keys leave the list a week after they expire, and the
+	// database with it.
+	// The short keys expired an hour after now; the last one and the
+	// laptop's later.
+	if keys, _ := db.MCPKeys(ctx, now.Add(7*24*time.Hour+90*time.Minute)); len(keys) != 2 {
+		t.Fatalf("a week after the short keys expired = %d keys", len(keys))
+	}
+	var rows int
+	if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_keys").Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("rows a week later = %d, %v", rows, err)
 	}
 
 	deleted, err := db.DeleteMCPKey(ctx, key.ID)
@@ -143,13 +150,6 @@ func TestMCPKeys(t *testing.T) {
 	}
 	if _, _, err := db.MCPKeyByValue(ctx, value); !errors.Is(err, ErrMCPKeyNotFound) {
 		t.Fatalf("deleted key found: %v", err)
-	}
-	live, err := db.DeleteAllMCPKeys(ctx, later)
-	if err != nil || live != 1 {
-		t.Fatalf("delete all = %d %v", live, err)
-	}
-	if keys, _ := db.MCPKeys(ctx, later); len(keys) != 0 {
-		t.Fatalf("left %d keys", len(keys))
 	}
 }
 
@@ -173,7 +173,7 @@ func TestMCPKeysEndWithTheirAdministratorsSessions(t *testing.T) {
 	ctx := context.Background()
 	db, admin := mcpDatabase(t)
 	now := time.Now()
-	other, err := db.RecoverAdmin(ctx, hashToken("bootstrap"), "bootstrap", "other@example.com", "correct horse battery staple")
+	other, _, err := db.RecoverAdmin(ctx, hashToken("bootstrap"), "bootstrap", "other@example.com", "correct horse battery staple")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,21 +190,22 @@ func TestMCPKeysEndWithTheirAdministratorsSessions(t *testing.T) {
 		return err == nil
 	}
 	mine, theirs := issue(admin.ID), issue(other.ID)
-	if _, err := db.RevokeAdminSessions(ctx, []string{other.ID}); err != nil {
-		t.Fatal(err)
+	if _, keys, err := db.RevokeAdminSessions(ctx, []string{other.ID}); err != nil || keys != 1 {
+		t.Fatalf("ended %d keys, %v", keys, err)
 	}
 	if !works(mine) || works(theirs) {
 		t.Fatalf("after ending the other's sessions: mine %v, theirs %v", works(mine), works(theirs))
 	}
 	theirs = issue(other.ID)
-	if _, err := db.RecoverAdmin(ctx, hashToken("bootstrap"), "bootstrap", "admin@example.com", "another horse battery staple"); err != nil {
-		t.Fatal(err)
+	if _, keys, err := db.RecoverAdmin(ctx, hashToken("bootstrap"), "bootstrap", "admin@example.com", "another horse battery staple"); err != nil || keys != 1 {
+		t.Fatalf("recovery ended %d keys, %v", keys, err)
 	}
 	if works(mine) || !works(theirs) {
 		t.Fatalf("after recovery: mine %v, theirs %v", works(mine), works(theirs))
 	}
-	if _, err := db.RevokeAllSessions(ctx); err != nil {
-		t.Fatal(err)
+	issue(other.ID)
+	if _, keys, err := db.RevokeAllSessions(ctx); err != nil || keys != 2 {
+		t.Fatalf("signing everyone out ended %d keys, %v", keys, err)
 	}
 	if works(theirs) {
 		t.Fatal("a key outlived signing everyone out")

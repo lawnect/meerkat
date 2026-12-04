@@ -183,28 +183,28 @@ func (d *Database) Setup(ctx context.Context, bootstrapCodeHash, code, email, pa
 // the administrator keeps signing in with single sign-on too. The old
 // password may be what let someone in, so the administrator's sessions end
 // with it, in the same transaction.
-func (d *Database) RecoverAdmin(ctx context.Context, bootstrapCodeHash, code, email, password string) (Admin, error) {
+func (d *Database) RecoverAdmin(ctx context.Context, bootstrapCodeHash, code, email, password string) (admin Admin, keys int, err error) {
 	if !validEmail(email) || !validPassword(password) || len(bootstrapCodeHash) != 64 {
-		return Admin{}, ErrInvalidCredentials
+		return Admin{}, 0, ErrInvalidCredentials
 	}
 	if subtle.ConstantTimeCompare([]byte(hashToken(code)), []byte(bootstrapCodeHash)) != 1 {
-		return Admin{}, ErrInvalidCredentials
+		return Admin{}, 0, ErrInvalidCredentials
 	}
 	hash, err := hashPassword(password)
 	if err != nil {
-		return Admin{}, err
+		return Admin{}, 0, err
 	}
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Admin{}, err
+		return Admin{}, 0, err
 	}
 	defer tx.Rollback()
-	admin := Admin{Email: email}
+	admin = Admin{Email: email}
 	err = tx.QueryRowContext(ctx, "SELECT id, email FROM admins WHERE email = ?", email).Scan(&admin.ID, &admin.Email)
 	switch {
 	case err == nil:
 		if _, err = tx.ExecContext(ctx, "UPDATE admins SET password_hash = ? WHERE id = ?", hash, admin.ID); err == nil {
-			_, err = revokeSessions(ctx, tx, admin.ID)
+			_, keys, err = revokeSessions(ctx, tx, admin.ID)
 		}
 	case errors.Is(err, sql.ErrNoRows):
 		if admin.ID, err = randomID(); err == nil {
@@ -212,9 +212,9 @@ func (d *Database) RecoverAdmin(ctx context.Context, bootstrapCodeHash, code, em
 		}
 	}
 	if err != nil {
-		return Admin{}, err
+		return Admin{}, 0, err
 	}
-	return admin, tx.Commit()
+	return admin, keys, tx.Commit()
 }
 
 // VerifyCredentials checks an email and password without starting a session,
@@ -303,47 +303,62 @@ func (d *Database) RevokeSession(ctx context.Context, token string) error {
 // revokeSessions ends the live sessions of one administrator, or of all of
 // them when adminID is empty, and returns how many it ended. Expired ones
 // are left alone: they cannot authenticate anyway. The administrators' MCP
-// keys go too: a key is a session that would outlive the sign-out.
+// keys go too, since a key would outlive the sign-out; keys says how many of
+// them still worked.
 func revokeSessions(ctx context.Context, q interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, adminID string) (int, error) {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, adminID string) (sessions, keys int, err error) {
+	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_keys WHERE (? = '' OR admin_id = ?) AND julianday(expires_at) > julianday('now')", adminID, adminID).Scan(&keys); err != nil {
+		return 0, 0, err
+	}
 	if _, err := q.ExecContext(ctx, "DELETE FROM mcp_keys WHERE ? = '' OR admin_id = ?", adminID, adminID); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	result, err := q.ExecContext(ctx, `UPDATE sessions SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 		WHERE revoked_at IS NULL AND julianday(expires_at) > julianday('now') AND (? = '' OR admin_id = ?)`, adminID, adminID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	n, err := result.RowsAffected()
-	return int(n), err
+	return int(n), keys, err
 }
 
-// RevokeAllSessions ends every administrator's live sessions.
-func (d *Database) RevokeAllSessions(ctx context.Context) (int, error) {
-	return revokeSessions(ctx, d.db, "")
+// RevokeAllSessions ends every administrator's live sessions and deletes
+// every MCP key, in one transaction, and returns how many sessions ended and
+// how many keys still worked.
+func (d *Database) RevokeAllSessions(ctx context.Context) (sessions, keys int, err error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	if sessions, keys, err = revokeSessions(ctx, tx, ""); err != nil {
+		return 0, 0, err
+	}
+	return sessions, keys, tx.Commit()
 }
 
 // RevokeAdminSessions ends the live sessions of the administrators with these
-// IDs, in one transaction, and returns how many sessions it ended.
-func (d *Database) RevokeAdminSessions(ctx context.Context, adminIDs []string) (int, error) {
+// IDs and deletes their MCP keys, in one transaction, and returns how many
+// sessions ended and how many keys still worked.
+func (d *Database) RevokeAdminSessions(ctx context.Context, adminIDs []string) (sessions, keys int, err error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer tx.Rollback()
-	total := 0
 	for _, id := range adminIDs {
 		if id == "" {
 			continue
 		}
-		n, err := revokeSessions(ctx, tx, id)
+		n, k, err := revokeSessions(ctx, tx, id)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		total += n
+		sessions, keys = sessions+n, keys+k
 	}
-	return total, tx.Commit()
+	return sessions, keys, tx.Commit()
 }
 
 // SSOBoundAdmins lists the administrators bound to a provider account: the

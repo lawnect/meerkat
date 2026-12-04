@@ -201,6 +201,9 @@ func (d *Database) CreateMCPKey(ctx context.Context, adminID string, spec MCPKey
 		return MCPKey{}, "", err
 	}
 	defer tx.Rollback()
+	if err := pruneMCPKeys(ctx, tx, now); err != nil {
+		return MCPKey{}, "", err
+	}
 	var live int
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_keys WHERE julianday(expires_at) > julianday(?)", stampNano(now)).Scan(&live); err != nil {
 		return MCPKey{}, "", err
@@ -225,6 +228,15 @@ func (d *Database) CreateMCPKey(ctx context.Context, adminID string, spec MCPKey
 
 func stampNano(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
 
+// pruneMCPKeys deletes the keys that expired before the listing window: no
+// one sees them any more, and an expired key can't come back.
+func pruneMCPKeys(ctx context.Context, q interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, now time.Time) error {
+	_, err := q.ExecContext(ctx, "DELETE FROM mcp_keys WHERE julianday(expires_at) <= julianday(?)", stampNano(now.Add(-mcpKeyListed)))
+	return err
+}
+
 const mcpKeyColumns = `k.id, k.name, k.access, k.ranges, k.created_at, k.expires_at, k.last_used_at, a.id, a.email`
 
 func scanMCPKey(row interface{ Scan(...any) error }, extra ...any) (MCPKey, error) {
@@ -246,6 +258,9 @@ func scanMCPKey(row interface{ Scan(...any) error }, extra ...any) (MCPKey, erro
 // MCPKeys lists the keys, newest first: the unexpired ones and those that
 // expired within the last week.
 func (d *Database) MCPKeys(ctx context.Context, now time.Time) ([]MCPKey, error) {
+	if err := pruneMCPKeys(ctx, d.db, now); err != nil {
+		return nil, err
+	}
 	rows, err := d.db.QueryContext(ctx, `SELECT `+mcpKeyColumns+` FROM mcp_keys k JOIN admins a ON a.id = k.admin_id
 		WHERE julianday(k.expires_at) > julianday(?) ORDER BY k.created_at DESC, k.id`, stampNano(now.Add(-mcpKeyListed)))
 	if err != nil {
@@ -281,24 +296,6 @@ func (d *Database) DeleteMCPKey(ctx context.Context, id string) (MCPKey, error) 
 		return MCPKey{}, err
 	}
 	return key, tx.Commit()
-}
-
-// DeleteAllMCPKeys deletes every key and returns how many of them still
-// worked.
-func (d *Database) DeleteAllMCPKeys(ctx context.Context, now time.Time) (int, error) {
-	tx, err := d.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	var live int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM mcp_keys WHERE julianday(expires_at) > julianday(?)", stampNano(now)).Scan(&live); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM mcp_keys"); err != nil {
-		return 0, err
-	}
-	return live, tx.Commit()
 }
 
 // MCPKeyByValue finds the key whose value is value, expired or not, with

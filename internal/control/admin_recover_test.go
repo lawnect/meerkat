@@ -39,7 +39,7 @@ func TestRecoverAdminEndsThatAdministratorsSessions(t *testing.T) {
 	ctx := context.Background()
 	db, admin := openSessionsDB(t)
 	code := "c6G_g2sYmBLBmx4TVQP6SyA1kE0MbeKIG-hKDmevtqY"
-	other, err := db.RecoverAdmin(ctx, hashToken(code), code, "other@example.com", "another correct horse staple")
+	other, _, err := db.RecoverAdmin(ctx, hashToken(code), code, "other@example.com", "another correct horse staple")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestRecoverAdminEndsThatAdministratorsSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.RecoverAdmin(ctx, hashToken(code), code, admin.Email, "a brand new password!"); err != nil {
+	if _, _, err := db.RecoverAdmin(ctx, hashToken(code), code, admin.Email, "a brand new password!"); err != nil {
 		t.Fatal(err)
 	}
 	for i, session := range mine {

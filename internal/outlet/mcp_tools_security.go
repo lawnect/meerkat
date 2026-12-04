@@ -5,7 +5,7 @@ func rateBucket(what string) schema {
 	return sObject(what+" Both 0 turns this limit off; otherwise rps is 1 to 10000 and burst is at least rps, up to 100000.", schema{
 		"rps":   sInteger("Sustained requests per second; 0 together with burst 0 turns the limit off.", 0, 10000),
 		"burst": sInteger("How many requests may arrive at once before the rate applies (the bucket size), at least rps.", 0, 100000),
-	})
+	}, "rps", "burst")
 }
 
 // rangeList is a list of IP addresses and CIDR ranges.
@@ -87,9 +87,11 @@ A request over any limit is answered 429 with Retry-After: 1. Only public reques
 			Method: "PUT",
 			Path:   "/api/v1/security/rate-limit",
 			Body:   rateLimitBody,
-			Description: `Replaces the rate limits (see get_rate_limits) and applies them at once, without a restart. Send the whole object get_rate_limits returned with only your change: every field is required, and an endpoint rule you leave out is deleted (including the default rule that protects the admin host's sign-in path). Too low a limit turns real visitors, and the admin console itself on public addresses, away with 429.
+			Description: `Replaces the rate limits (see get_rate_limits) and applies them at once, without a restart. Send the whole object get_rate_limits returned with only your change: every field is required (both rps and burst of each bucket), and an endpoint rule you leave out is deleted. Too low a limit turns real visitors away with 429.
 
-Requests over any limit are rejected with 429 and a note saying which limit triggered. This protects at the application layer only; it can't stop a flood that saturates the network link. Answers the saved settings. Errors: 400 invalid_rate_limit (a value out of range, burst below rps, a bad host or path_prefix, a duplicate host and path_prefix, more than 50 endpoints), 400 invalid_request (a field is missing, null or has the wrong type), 503 persistence_failed.`,
+Over MCP these limits can't be changed in ways that reach the admin console on the management host (admin_hostname in get_outlet), which they also apply to: enabled must stay as it is, per_ip, per_subnet and per_address can be raised or turned off but not lowered or turned on, and endpoint rules for the management host or for "*" (such as the default rule that protects its sign-in path) must be sent back unchanged. Such a change is refused with 403 mcp_console_limits; it is made in the console.
+
+Requests over any limit are rejected with 429 and a note saying which limit triggered. This protects at the application layer only; it can't stop a flood that saturates the network link. Answers the saved settings. Errors: 400 invalid_rate_limit (a value out of range, burst below rps, a bad host or path_prefix, a duplicate host and path_prefix, more than 50 endpoints), 400 invalid_request (a field is missing, null or has the wrong type), 403 mcp_console_limits, 503 persistence_failed.`,
 			Destructive: true,
 			Idempotent:  true,
 		},
@@ -112,7 +114,9 @@ Defaults: 100 MiB request body, 512 requests at once per client address, 4096 at
 
 Effects when exceeded: a body over max_upload_mb gets 413, over per_ip_concurrent 429, over total_concurrent 503, a service slower than the response timeout 504, a request longer than the request duration is ended (504, 408 during an upload, or cut while streaming; WebSocket connections don't count). Limits that are too low cut real traffic; limits of 0 leave the Outlet open to resource exhaustion.
 
-Answers the saved limits. Errors: 400 invalid_connection_limits (a value out of range, a bad or repeated hostname, more than 50 entries in a list), 400 invalid_request (a field or an entry key is missing or null, or has the wrong type), 503 persistence_failed.`,
+per_ip_concurrent, idle_timeout_seconds and min_upload_kb_per_second also apply to the admin console on the management host, so over MCP they can be raised or turned off (0) but not tightened: a lower per_ip_concurrent or idle_timeout_seconds, a higher min_upload_kb_per_second, or turning one on is refused with 403 mcp_console_limits and made in the console.
+
+Answers the saved limits. Errors: 400 invalid_connection_limits (a value out of range, a bad or repeated hostname, more than 50 entries in a list), 400 invalid_request (a field or an entry key is missing or null, or has the wrong type), 403 mcp_console_limits, 503 persistence_failed.`,
 			Destructive: true,
 			Idempotent:  true,
 		},
@@ -229,7 +233,7 @@ Answers like list_client_bans (first page). Errors: 400 invalid_request (neither
 			Title:  "Get the admin console IP limit",
 			Method: "GET",
 			Path:   "/api/v1/security/admin-access",
-			Description: `Returns the IP limit of the administrators' console on the public admin address (read-only over MCP; it is changed in the console, so a key can't open the console to the internet or shut administrators out). Answer: {"restricted", "allowed", "allowed_tags", "client", "client_range", "client_shared", "damaged", "lifted"}.
+			Description: `Returns the IP limit of the administrators' console on the public admin address (read-only over MCP; it is changed in the console, so a key can't open the console to other addresses or shut administrators out with it). Answer: {"restricted", "allowed", "allowed_tags", "client", "client_range", "client_shared", "damaged", "lifted"}.
 
 When restricted is true, only clients whose address is in allowed (up to 50 IP addresses or CIDR ranges) or carries one of allowed_tags (IP address book tags, see list_ip_addresses) reach the console and the admin API on the public admin address; others get 404. The Connector API, the access protection sign-in and /healthz stay open, and so do public addresses of apps and the local admin port. An empty allowed list with restricted true closes the console to the internet. client is the address this call came from when it came over a public address (null on the local admin port), client_range what adding it would add, and client_shared says that address looks shared (proxy, private network, CDN). damaged means the saved setting can't be read and the console is closed on the public address; lifted means the MEERKAT_ADMIN_IP_LIMIT=false environment setting ignores the limit.
 

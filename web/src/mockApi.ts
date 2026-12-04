@@ -562,7 +562,7 @@ let mcpKeys: McpKey[] = [
 ];
 const mcpView = (): McpView => ({
   available: mcpAvailable, enabled: mcpEnabled, endpoint: state.outlet.domain ? `https://${adminHostname(state.outlet.domain)}/mcp` : null,
-  keys: structuredClone(mcpKeys), client: mockClient, client_range: mockClient, client_shared: false, max_keys: 20, max_hours: 24, tools: { read: 27, write: 68 },
+  keys: structuredClone(mcpKeys), client: mockClient, client_range: mockClient, client_shared: false, max_keys: 20, max_hours: 24, tools: { read: 27, write: 67 },
 });
 const alertsResponse = (): AlertSettings => structuredClone(alerts);
 // 도메인을 모두 지우면 관리자 호스트가 없어 리디렉션 URI도 만들 수 없습니다.

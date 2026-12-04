@@ -452,12 +452,12 @@ func (s *Store) ssoStillListed(ctx context.Context, email string) bool {
 // the change keeps their sessions: signed out by a mistyped group, nobody
 // could sign in through the provider to correct it. It returns how many
 // sessions ended and, when any administrator was affected, why.
-func (s *Store) endSSOSessions(r *http.Request, before, after control.SSO) (int, []string, error) {
+func (s *Store) endSSOSessions(r *http.Request, before, after control.SSO) (ssoRevoked, error) {
 	ctx := r.Context()
 	actor, _ := s.sessionAdmin(r)
 	bound, err := s.control.SSOBoundAdmins(ctx)
 	if err != nil {
-		return 0, nil, err
+		return ssoRevoked{}, err
 	}
 	var reasons []string
 	if before.Issuer != after.Issuer || before.ClientID != after.ClientID || before.GroupsClaim != after.GroupsClaim {
@@ -479,27 +479,37 @@ func (s *Store) endSSOSessions(r *http.Request, before, after control.SSO) (int,
 		}
 	}
 	if len(ids) == 0 {
-		return 0, nil, nil
+		return ssoRevoked{}, nil
 	}
 	if len(reasons) == 0 {
 		reasons = []string{"not_allowed"}
 	}
-	revoked, err := s.control.RevokeAdminSessions(ctx, ids)
+	sessions, keys, err := s.control.RevokeAdminSessions(ctx, ids)
 	// Even when revoking failed, the next request asks the database.
 	s.sessions.revokeAdmins(ids)
-	return revoked, reasons, err
+	return ssoRevoked{sessions: sessions, keys: keys, reasons: reasons}, err
+}
+
+// ssoRevoked is what endSSOSessions ended: sessions, the MCP keys of the
+// same administrators that still worked, and why.
+type ssoRevoked struct {
+	sessions, keys int
+	reasons        []string
 }
 
 // ssoSessionsDetail adds what endSSOSessions did to an audit entry's detail,
-// when it ended any session.
-func ssoSessionsDetail(detail map[string]any, revoked int, reasons []string) map[string]any {
-	if revoked == 0 || len(reasons) == 0 {
+// when it ended any session or key.
+func ssoSessionsDetail(detail map[string]any, revoked ssoRevoked) map[string]any {
+	if (revoked.sessions == 0 && revoked.keys == 0) || len(revoked.reasons) == 0 {
 		return detail
 	}
 	if detail == nil {
 		detail = map[string]any{}
 	}
-	detail["sessions_revoked"], detail["sessions_revoked_for"] = revoked, reasons
+	detail["sessions_revoked"], detail["sessions_revoked_for"] = revoked.sessions, revoked.reasons
+	if revoked.keys > 0 {
+		detail["mcp_keys_revoked"] = revoked.keys
+	}
 	return detail
 }
 
@@ -690,11 +700,11 @@ func (s *Store) putSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	// Whoever the new settings no longer let in loses their session now, not
 	// when it would have ended.
-	revoked, reasons, revokeErr := s.endSSOSessions(r, before, saved)
+	revoked, revokeErr := s.endSSOSessions(r, before, saved)
 	s.audited(r, "security.sso", "security", "sso", ssoSessionsDetail(map[string]any{
 		"enabled": saved.Enabled, "issuer": saved.Issuer, "client_id": saved.ClientID, "secret_changed": req.ClientSecret != "",
 		"allowed_users": saved.AllowedUsers, "allowed_groups": saved.AllowedGroups, "password_login": saved.PasswordLogin,
-	}, revoked, reasons))
+	}, revoked))
 	if revokeErr != nil {
 		// The settings are saved; the console says so and the sessions can
 		// still all be ended from Settings.
@@ -727,8 +737,8 @@ func (s *Store) resetSSO(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 503, "persistence_failed")
 		return
 	}
-	revoked, reasons, revokeErr := s.endSSOSessions(r, before, settings)
-	s.audited(r, "security.sso_reset", "security", "sso", ssoSessionsDetail(nil, revoked, reasons))
+	revoked, revokeErr := s.endSSOSessions(r, before, settings)
+	s.audited(r, "security.sso_reset", "security", "sso", ssoSessionsDetail(nil, revoked))
 	if revokeErr != nil {
 		slog.Error("single sign-on sessions not ended after resetting the settings", "error", revokeErr)
 		fail(w, r, 503, "persistence_failed")
