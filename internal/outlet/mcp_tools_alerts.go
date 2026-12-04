@@ -35,7 +35,8 @@ func mcpAlertTools() []mcpTool {
 				"or, for a rule that is only `enabled`, silently switches it off. Always send every field of each rule you include. " +
 				"Thresholds are checked even for a rule that is switched off.\n" +
 				"A rule with `enabled: false` stops alerting about its problem; for the rules that track an ongoing problem, an alert still open for it closes without a notice.\n" +
-				"Errors: 400 invalid_request (a required key missing or null, an unknown field, a value of the wrong type); 400 invalid_alert_rules (a value outside its range; nothing is saved); 503 persistence_failed.",
+				"The administrator sign-in alert (`login`) can be switched on here but not off: that stays with the console.\n" +
+				"Errors: 400 invalid_request (a required key missing or null, an unknown field, a value of the wrong type); 400 invalid_alert_rules (a value outside its range; nothing is saved); 403 mcp_sign_in_alert (`login` switched off); 503 persistence_failed.",
 			Idempotent: true,
 		},
 	}

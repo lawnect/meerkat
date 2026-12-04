@@ -176,11 +176,16 @@ func MCPKeyHash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// CreateMCPKey makes a key for the administrator with ID adminID and
-// returns it with its value. The key stops working spec.Lifetime after now.
-func (d *Database) CreateMCPKey(ctx context.Context, adminID string, spec MCPKeySpec, now time.Time) (MCPKey, string, error) {
+// CreateMCPKey makes a key for the administrator signed in with the session
+// token session and returns it with its value. The key stops working
+// spec.Lifetime after now. The session must still be live when the key is
+// stored, in the same transaction: whatever ends the session (signing
+// everyone out, recovery, single sign-on changes) deletes the keys it finds,
+// so a key issued while it runs would otherwise outlive it.
+// ErrInvalidCredentials means the session has ended.
+func (d *Database) CreateMCPKey(ctx context.Context, session string, spec MCPKeySpec, now time.Time) (MCPKey, string, error) {
 	spec, ok := normalizeMCPKeySpec(spec)
-	if !ok || adminID == "" {
+	if !ok {
 		return MCPKey{}, "", ErrInvalidMCPKey
 	}
 	secret := make([]byte, 32)
@@ -211,10 +216,11 @@ func (d *Database) CreateMCPKey(ctx context.Context, adminID string, spec MCPKey
 	if live >= MaxMCPKeys {
 		return MCPKey{}, "", ErrTooManyMCPKeys
 	}
-	var email string
-	if err := tx.QueryRowContext(ctx, "SELECT email FROM admins WHERE id = ?", adminID).Scan(&email); err != nil {
+	var adminID, email string
+	if err := tx.QueryRowContext(ctx, `SELECT a.id, a.email FROM sessions s JOIN admins a ON a.id = s.admin_id
+WHERE s.token_hash = ? AND s.revoked_at IS NULL AND julianday(s.expires_at) > julianday('now')`, hashToken(session)).Scan(&adminID, &email); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return MCPKey{}, "", ErrInvalidMCPKey
+			return MCPKey{}, "", ErrInvalidCredentials
 		}
 		return MCPKey{}, "", err
 	}
@@ -323,5 +329,7 @@ func (d *Database) TouchMCPKey(ctx context.Context, id string, now time.Time) er
 // Expired reports whether the key no longer works at now.
 func (k MCPKey) Expired(now time.Time) bool {
 	expires, err := time.Parse(time.RFC3339Nano, k.ExpiresAt)
-	return err != nil || !now.Before(expires)
+	created, createdErr := time.Parse(time.RFC3339Nano, k.CreatedAt)
+	// No key lasts longer than a day, whatever its row says.
+	return err != nil || createdErr != nil || !now.Before(expires) || !now.Before(created.Add(MaxMCPKeyLifetime))
 }

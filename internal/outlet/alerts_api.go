@@ -211,6 +211,13 @@ func (s *Store) putAlertRules(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 503, "persistence_failed")
 		return
 	}
+	// The sign-in alert is how administrators learn of a sign-in they didn't
+	// make; like the rest of their sign-in security, an MCP key can't take
+	// it away.
+	if _, ok := mcpCallerFrom(r.Context()); ok && stored.Login.Enabled && !req.Login.Enabled {
+		fail(w, r, 403, "mcp_sign_in_alert")
+		return
+	}
 	rules := req.AlertRules
 	rules.ServiceDown = orStored(req.ServiceDown, stored.ServiceDown)
 	rules.Latency = orStored(req.Latency, stored.Latency)

@@ -33,7 +33,7 @@
   // 키는 바꿀 수 없으므로 행을 누르면 상세 대화상자가 열리고, 삭제는 그 안에서 확인 후 합니다.
   const t = translations({
     title: 'MCP',
-    tip: 'AI clients such as Claude Code and Cursor connect to this Outlet\'s MCP endpoint with a key and use the console\'s functions with the permissions of the administrator who issued the key. Administrator sign-in security (SSO, login codes, Telegram, admin console access, ending sessions), the primary domain, the limits that apply to the admin console, and MCP settings can\'t be changed over MCP, and files can\'t be downloaded. Every change is recorded in the audit log with source MCP and the key name.',
+    tip: 'AI clients such as Claude Code and Cursor connect to this Outlet\'s MCP endpoint with a key and use the console\'s functions with the permissions of the administrator who issued the key. Administrator sign-in security (SSO, login codes, Telegram, admin console access, ending sessions, switching off the sign-in alert), the primary domain, the limits that apply to the admin console, and MCP settings can\'t be changed over MCP, and files can\'t be downloaded. Every change is recorded in the audit log with source MCP and the key name.',
     enable: 'Enable MCP',
     toolCount: (read: number, write: number) => `${read} read tools, ${write} tools in all`,
     unavailable: 'MCP is disabled by the environment. To use it, set MEERKAT_MCP=true in compose.env and run docker compose up -d again. A compose.outlet.yaml from before 0.11.0 doesn\'t pass this value: replace it with the release\'s file, or add MEERKAT_MCP to the Outlet\'s environment in your own Compose file.',
@@ -96,7 +96,7 @@
     loadFailed: (code: string) => `Couldn't load MCP settings: ${code}`,
   }, {
     title: 'MCP',
-    tip: 'Claude Code, Cursor 등 AI 클라이언트가 키를 사용해 이 Outlet의 MCP 엔드포인트에 접속하며, 키를 발급한 관리자의 권한으로 콘솔 기능을 사용합니다. 관리자 로그인 보안(SSO, 로그인 보안 코드, Telegram, 관리 콘솔 접근 제한, 세션 종료), 주 도메인, 관리 콘솔에 적용되는 제한, MCP 설정은 MCP로 변경할 수 없으며 파일 내려받기도 지원하지 않습니다. 모든 변경 사항은 출처 MCP와 키 이름으로 감사 로그에 기록됩니다.',
+    tip: 'Claude Code, Cursor 등 AI 클라이언트가 키를 사용해 이 Outlet의 MCP 엔드포인트에 접속하며, 키를 발급한 관리자의 권한으로 콘솔 기능을 사용합니다. 관리자 로그인 보안(SSO, 로그인 보안 코드, Telegram, 관리 콘솔 접근 제한, 세션 종료, 로그인 알림 끄기), 주 도메인, 관리 콘솔에 적용되는 제한, MCP 설정은 MCP로 변경할 수 없으며 파일 내려받기도 지원하지 않습니다. 모든 변경 사항은 출처 MCP와 키 이름으로 감사 로그에 기록됩니다.',
     enable: 'MCP 활성화',
     toolCount: (read: number, write: number) => `조회 도구 ${read}개, 전체 도구 ${write}개`,
     unavailable: 'MCP가 환경 변수로 비활성화되어 있습니다. 사용하려면 compose.env에 MEERKAT_MCP=true를 설정하고 docker compose up -d를 다시 실행하십시오. 0.11.0 이전의 compose.outlet.yaml은 이 값을 전달하지 않으므로 릴리스의 파일로 교체하거나, 직접 관리하는 Compose 파일의 Outlet 환경 변수에 MEERKAT_MCP를 추가하십시오.',

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // schema is a JSON Schema (2020-12) object, as MCP tools describe their
@@ -162,6 +163,16 @@ func mcpCatalog() []mcpTool {
 	}
 	return tools
 }
+
+// mcpCatalogRoutes are the routes the catalog's tools reach: the only ones a
+// tool call may.
+var mcpCatalogRoutes = sync.OnceValue(func() map[string]bool {
+	routes := map[string]bool{}
+	for _, tool := range mcpCatalog() {
+		routes[tool.route()] = true
+	}
+	return routes
+})
 
 // mcpExcluded lists routes that must never become tools, whatever a later
 // change to the catalog says. checkMCPCatalog refuses a catalog naming one,

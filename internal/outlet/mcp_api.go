@@ -132,8 +132,12 @@ func (s *Store) createMCPKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A key acts for an administrator; the bootstrap token is nobody.
-	admin, ok := s.sessionAdmin(r)
-	if !ok {
+	if _, ok := s.sessionAdmin(r); !ok {
+		fail(w, r, 403, "admin_session_required")
+		return
+	}
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
 		fail(w, r, 403, "admin_session_required")
 		return
 	}
@@ -154,13 +158,19 @@ func (s *Store) createMCPKey(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "invalid_mcp_key")
 		return
 	}
-	key, value, err := s.control.CreateMCPKey(r.Context(), admin.ID, control.MCPKeySpec{Name: req.Name, Access: req.Access, Ranges: req.Ranges, Lifetime: time.Duration(req.Hours) * time.Hour}, s.now())
+	// The session is checked again as the key is stored: the cache above may
+	// still hold one that was just ended.
+	key, value, err := s.control.CreateMCPKey(r.Context(), cookie.Value, control.MCPKeySpec{Name: req.Name, Access: req.Access, Ranges: req.Ranges, Lifetime: time.Duration(req.Hours) * time.Hour}, s.now())
 	switch {
 	case errors.Is(err, control.ErrInvalidMCPKey):
 		fail(w, r, 400, "invalid_mcp_key")
 		return
 	case errors.Is(err, control.ErrTooManyMCPKeys):
 		fail(w, r, 409, "too_many_mcp_keys")
+		return
+	case errors.Is(err, control.ErrInvalidCredentials):
+		s.sessions.drop(cookie.Value)
+		fail(w, r, 401, "invalid_admin_session")
 		return
 	case err != nil:
 		fail(w, r, 503, "persistence_failed")

@@ -447,10 +447,10 @@ func TestMCPObserveAndAlertTools(t *testing.T) {
 		// Change one threshold, send the whole rules back.
 		rules := view.Rules
 		rules.ErrorSpike.ThresholdPercent = 2.5
-		rules.Login.Enabled = false
+		rules.RouteError.Enabled = false
 		var updated alertsResponse
 		decodeTool(t, must("update_alert_rules", map[string]any{"body": rules}), &updated)
-		if updated.Rules != rules || updated.Rules.ErrorSpike.ThresholdPercent != 2.5 || updated.Rules.Login.Enabled || updated.Rules.TunnelDown != control.DefaultAlertRules().TunnelDown {
+		if updated.Rules != rules || updated.Rules.ErrorSpike.ThresholdPercent != 2.5 || updated.Rules.RouteError.Enabled || updated.Rules.TunnelDown != control.DefaultAlertRules().TunnelDown {
 			t.Errorf("updated: %+v", updated.Rules)
 		}
 		decodeTool(t, must("get_alerts", nil), &view)
@@ -495,6 +495,13 @@ func TestMCPObserveAndAlertTools(t *testing.T) {
 		bad("reconnects under two", "invalid_alert_rules", func(b map[string]any) {
 			b["tunnel_unstable"] = map[string]any{"enabled": false, "min_reconnects": 1}
 		})
+		// The sign-in alert stays with the console.
+		var off map[string]any
+		_ = json.Unmarshal(raw, &off)
+		off["login"] = map[string]any{"enabled": false}
+		if text, isError := call("update_alert_rules", map[string]any{"body": off}); !isError || !strings.HasPrefix(text, "HTTP 403") || !strings.Contains(text, "mcp_sign_in_alert") {
+			t.Errorf("sign-in alert off: %q", text)
+		}
 		bad("a required key left out", "invalid_request", func(b map[string]any) { delete(b, "rate_limit") })
 		bad("a required key null", "invalid_request", func(b map[string]any) { b["login"] = nil })
 		bad("an unknown rule", "invalid_request", func(b map[string]any) { b["telegram"] = map[string]any{"enabled": true} })

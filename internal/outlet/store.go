@@ -159,7 +159,9 @@ type Store struct {
 	background sync.WaitGroup
 	journal    *auditJournal
 	sessions   sessionCache
-	setupDone  atomic.Bool
+	// mcpRefusals limits the audit entries of refused MCP keys.
+	mcpRefusals mcpRefusals
+	setupDone   atomic.Bool
 	// Heartbeats change liveness in memory only; persistLoop writes the state
 	// files when these are set. Guarded by mu.
 	recordsDirty, managedDirty bool

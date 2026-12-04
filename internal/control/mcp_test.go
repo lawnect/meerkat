@@ -25,6 +25,16 @@ func mcpDatabase(t *testing.T) (*Database, Admin) {
 	return db, admin
 }
 
+// signIn starts a session for admin and returns its token.
+func signIn(t *testing.T, db *Database, admin Admin) string {
+	t.Helper()
+	session, err := db.StartSession(context.Background(), admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session.Token
+}
+
 func TestNormalizeMCPRanges(t *testing.T) {
 	ranges, ok := NormalizeMCPRanges([]string{" 192.0.2.7 ", "198.51.100.9/24", "2001:db8::1/64", "::ffff:203.0.113.5", "::ffff:203.0.113.0/120", "192.0.2.7/32", "10.1.0.0/16"})
 	want := []string{"192.0.2.7/32", "198.51.100.0/24", "2001:db8::/64", "203.0.113.5/32", "203.0.113.0/24", "10.1.0.0/16"}
@@ -67,7 +77,8 @@ func TestMCPKeys(t *testing.T) {
 	}
 
 	spec := MCPKeySpec{Name: " laptop ", Access: MCPWrite, Ranges: []string{"192.0.2.1"}, Lifetime: 8 * time.Hour}
-	key, value, err := db.CreateMCPKey(ctx, admin.ID, spec, now)
+	session := signIn(t, db, admin)
+	key, value, err := db.CreateMCPKey(ctx, session, spec, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,26 +114,26 @@ func TestMCPKeys(t *testing.T) {
 		"wide range":    {Name: "k", Access: MCPRead, Ranges: []string{"0.0.0.0/1"}, Lifetime: time.Hour},
 		"invalid UTF-8": {Name: "k\xff", Access: MCPRead, Ranges: []string{"192.0.2.1"}, Lifetime: time.Hour},
 	} {
-		if _, _, err := db.CreateMCPKey(ctx, admin.ID, bad, now); !errors.Is(err, ErrInvalidMCPKey) {
+		if _, _, err := db.CreateMCPKey(ctx, session, bad, now); !errors.Is(err, ErrInvalidMCPKey) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, _, err := db.CreateMCPKey(ctx, "nobody", spec, now); !errors.Is(err, ErrInvalidMCPKey) {
-		t.Errorf("unknown administrator: %v", err)
+	if _, _, err := db.CreateMCPKey(ctx, "nobody", spec, now); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("unknown session: %v", err)
 	}
 
 	// Only unexpired keys count toward the limit.
 	short := MCPKeySpec{Name: "short", Access: MCPRead, Ranges: []string{"192.0.2.1"}, Lifetime: time.Hour}
 	for i := 1; i < MaxMCPKeys; i++ {
-		if _, _, err := db.CreateMCPKey(ctx, admin.ID, short, now); err != nil {
+		if _, _, err := db.CreateMCPKey(ctx, session, short, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := db.CreateMCPKey(ctx, admin.ID, short, now); !errors.Is(err, ErrTooManyMCPKeys) {
+	if _, _, err := db.CreateMCPKey(ctx, session, short, now); !errors.Is(err, ErrTooManyMCPKeys) {
 		t.Fatalf("over the limit: %v", err)
 	}
 	later := now.Add(time.Hour)
-	if _, _, err := db.CreateMCPKey(ctx, admin.ID, short, later); err != nil {
+	if _, _, err := db.CreateMCPKey(ctx, session, short, later); err != nil {
 		t.Fatalf("after the short keys expired: %v", err)
 	}
 	keys, err := db.MCPKeys(ctx, later)
@@ -177,9 +188,9 @@ func TestMCPKeysEndWithTheirAdministratorsSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue := func(id string) string {
+	issue := func(a Admin) string {
 		t.Helper()
-		_, value, err := db.CreateMCPKey(ctx, id, MCPKeySpec{Name: "k", Access: MCPRead, Ranges: []string{"192.0.2.1"}, Lifetime: time.Hour}, now)
+		_, value, err := db.CreateMCPKey(ctx, signIn(t, db, a), MCPKeySpec{Name: "k", Access: MCPRead, Ranges: []string{"192.0.2.1"}, Lifetime: time.Hour}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,25 +200,75 @@ func TestMCPKeysEndWithTheirAdministratorsSessions(t *testing.T) {
 		_, _, err := db.MCPKeyByValue(ctx, value)
 		return err == nil
 	}
-	mine, theirs := issue(admin.ID), issue(other.ID)
+	mine, theirs := issue(admin), issue(other)
 	if _, keys, err := db.RevokeAdminSessions(ctx, []string{other.ID}); err != nil || keys != 1 {
 		t.Fatalf("ended %d keys, %v", keys, err)
 	}
 	if !works(mine) || works(theirs) {
 		t.Fatalf("after ending the other's sessions: mine %v, theirs %v", works(mine), works(theirs))
 	}
-	theirs = issue(other.ID)
+	theirs = issue(other)
 	if _, keys, err := db.RecoverAdmin(ctx, hashToken("bootstrap"), "bootstrap", "admin@example.com", "another horse battery staple"); err != nil || keys != 1 {
 		t.Fatalf("recovery ended %d keys, %v", keys, err)
 	}
 	if works(mine) || !works(theirs) {
 		t.Fatalf("after recovery: mine %v, theirs %v", works(mine), works(theirs))
 	}
-	issue(other.ID)
+	issue(other)
 	if _, keys, err := db.RevokeAllSessions(ctx); err != nil || keys != 2 {
 		t.Fatalf("signing everyone out ended %d keys, %v", keys, err)
 	}
 	if works(theirs) {
 		t.Fatal("a key outlived signing everyone out")
+	}
+}
+
+// A key is issued only while its session is live, checked as the key is
+// stored: a request that passed the session check just before everyone was
+// signed out mustn't leave a key behind.
+func TestMCPKeysNeedALiveSessionWhenStored(t *testing.T) {
+	ctx := context.Background()
+	db, admin := mcpDatabase(t)
+	db.SetDefaults(Defaults{MCP: true})
+	spec := MCPKeySpec{Name: "k", Access: MCPWrite, Ranges: []string{"192.0.2.1"}, Lifetime: time.Hour}
+	ended := signIn(t, db, admin)
+	if _, _, err := db.RevokeAllSessions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.CreateMCPKey(ctx, ended, spec, time.Now()); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("after signing everyone out: %v", err)
+	}
+	signedOut := signIn(t, db, admin)
+	if err := db.RevokeSession(ctx, signedOut); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.CreateMCPKey(ctx, signedOut, spec, time.Now()); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("after signing out: %v", err)
+	}
+	if keys, err := db.MCPKeys(ctx, time.Now()); err != nil || len(keys) != 0 {
+		t.Fatalf("keys = %v, %v", keys, err)
+	}
+}
+
+// A key never works longer than a day after it was made, even if its row
+// was changed to say otherwise.
+func TestMCPKeysNeverOutlastADay(t *testing.T) {
+	ctx := context.Background()
+	db, admin := mcpDatabase(t)
+	db.SetDefaults(Defaults{MCP: true})
+	now := time.Now()
+	key, value, err := db.CreateMCPKey(ctx, signIn(t, db, admin), MCPKeySpec{Name: "k", Access: MCPRead, Ranges: []string{"192.0.2.1"}, Lifetime: time.Hour}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.ExecContext(ctx, "UPDATE mcp_keys SET expires_at = ? WHERE id = ?", stampNano(now.Add(48*time.Hour)), key.ID); err != nil {
+		t.Fatal(err)
+	}
+	stored, _, err := db.MCPKeyByValue(ctx, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Expired(now.Add(23*time.Hour)) || !stored.Expired(now.Add(24*time.Hour)) {
+		t.Fatalf("a row saying %s works past a day", stored.ExpiresAt)
 	}
 }
