@@ -20,6 +20,10 @@ permissions: {}
 jobs:
   go:
     name: Vet, test and scan Go
+    # Pull requests from forks never run here: a fork's PR runs the workflow
+    # as the fork wrote it. Outside contributors also wait for approval (repo
+    # setting); this guard keeps an approved-by-mistake fork PR from running.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     permissions:
       contents: read
